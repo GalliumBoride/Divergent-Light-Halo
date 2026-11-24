@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>发散光晕 3D · Divergent Light Halos</title>
-<meta name="description" content="点光源 (路灯) 冰晕的三维晕面、边界、焦散与发散度球壳 — 光锥法闭式计算, 单文件离线运行.">
+<title>Divergent Light Halos 3D · 发散光晕 3D</title>
+<meta name="description" content="Ice halos from a nearby lamp (street lamp) in 3D: the exact halo surface, its boundaries, caustics and divergency shells, with a guided tutorial. Closed-form light-cone method; one offline HTML file. 点光源 (路灯) 冰晕的三维晕面、边界、焦散与发散度球壳.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 4l10 22H6z' fill='none' stroke='%23d9961c' stroke-width='2' stroke-linejoin='round'/%3E%3Ccircle cx='16' cy='7' r='4' fill='%23d9961c'/%3E%3C/svg%3E">
 <style>/*__CSS__*/</style>
 </head>
@@ -19,7 +19,7 @@
         <path d="M11 22.5a8 4 0 0 0 10 0" class="lg-ring"/>
         <circle cx="16" cy="7" r="3.4" class="lg-sun"/>
       </svg>
-      <strong data-i18n="app.title">发散光晕 3D</strong>
+      <strong data-i18n="app.title">Divergent Light Halos 3D</strong>
     </div>
     <div class="crumbs" id="crumbs" aria-live="polite"></div>
     <div class="grow"></div>
@@ -28,63 +28,62 @@
       <button role="radio" data-lang="zh">中</button>
       <button role="radio" data-lang="en">EN</button>
     </div>
+    <button class="btn" id="btnTour" data-i18n-title="bar.tourTitle">
+      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M2.5 7.6L10 4l7.5 3.6L10 11.2z M5.6 9.3v3.5c1.2 1.2 2.7 1.8 4.4 1.8s3.2-.6 4.4-1.8V9.3 M17.5 7.6v4.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      <span class="hide-sm" data-i18n="bar.tour">Tutorial</span>
+    </button>
     <button class="icon-btn" id="btnGlossary" data-i18n-title="bar.glossaryTitle">
       <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M4 3.5h8.5a3 3 0 013 3V16.5H7a3 3 0 01-3-3z M4 13.5a3 3 0 013-3h8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
     </button>
     <div class="menu-wrap">
       <button class="btn" id="btnExport" aria-haspopup="true" aria-expanded="false">
         <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 3v9m0 0l-3.5-3.5M10 12l3.5-3.5M4 14v2.5h12V14" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span class="hide-sm" data-i18n="bar.export">导出</span>
+        <span class="hide-sm" data-i18n="bar.export">Export</span>
       </button>
       <div class="menu" id="exportMenu" hidden>
-        <button id="btnPng"><b data-i18n="bar.png">图片 (PNG)</b><small data-i18n="bar.pngTitle">当前视图连同标题</small></button>
-        <button id="btnCsv"><b data-i18n="bar.csv">数据 (CSV)</b><small data-i18n="bar.csvTitle">晕面点、边界、焦散、球壳曲线</small></button>
+        <button id="btnPng"><b data-i18n="bar.png">Image (PNG)</b><small data-i18n="bar.pngTitle">the current view(s) with a title</small></button>
+        <button id="btnCsv"><b data-i18n="bar.csv">Data (CSV)</b><small data-i18n="bar.csvTitle">surface mesh and samples, boundaries, caustics, shell curves</small></button>
       </div>
     </div>
   </header>
 
   <!-- 窄屏: 设置 / 视图 / 显示 切换 -->
   <nav class="tabs" id="tabs" role="tablist">
-    <button role="tab" data-tab="setup"><span data-i18n="tab.setup">设置</span></button>
-    <button role="tab" data-tab="stage" data-v="3d"><span data-i18n="view.3d">3D 场景</span></button>
-    <button role="tab" data-tab="stage" data-v="sky" class="on"><span data-i18n="tab.sky">天空</span></button>
-    <button role="tab" data-tab="read"><span data-i18n="tab.read">显示</span></button>
+    <button role="tab" data-tab="setup"><span data-i18n="tab.setup">Setup</span></button>
+    <button role="tab" data-tab="stage" data-v="3d"><span data-i18n="view.3d">3D scene</span></button>
+    <button role="tab" data-tab="stage" data-v="sky" class="on"><span data-i18n="tab.sky">Sky</span></button>
+    <button role="tab" data-tab="read"><span data-i18n="tab.read">Display</span></button>
   </nav>
 
   <!-- ================= 左: 按步骤设定 ================= -->
   <aside class="setup panel" id="setup">
 
-    <section class="step">
+    <section class="step" id="stepLamp">
       <header class="step-head">
         <span class="step-num">1</span>
-        <h2 data-i18n="s1.title">灯与眼</h2>
+        <h2 data-i18n="s1.title">Lamp and eye</h2>
         <button class="qmark" data-term="scene" aria-label="?">?</button>
       </header>
       <div class="scene-fig"><svg id="sceneFig" viewBox="0 0 300 84" aria-hidden="true"></svg></div>
       <div class="slider-row">
-        <label for="slElev" class="lbl" data-i18n="s1.elev">灯仰角 Σ</label>
+        <label for="slElev" class="lbl" data-i18n="s1.elev">Elevation Σ</label>
         <input type="range" id="slElev" min="-90" max="90" step="0.5">
         <span class="numbox"><input type="number" id="inElev" min="-90" max="90" step="0.5"><i>°</i></span>
       </div>
       <div class="slider-row">
-        <label for="slDist" class="lbl" data-i18n="s1.dist">灯距 D</label>
-        <input type="range" id="slDist" min="0" max="1000" step="1">
-        <span class="numbox"><input type="number" id="inDist" min="1" max="300" step="1"><i>m</i></span>
-      </div>
-      <div class="slider-row">
-        <label for="slEye" class="lbl" data-i18n="s1.eye">眼高</label>
+        <label for="slEye" class="lbl" data-i18n="s1.eye">Eye height</label>
         <input type="range" id="slEye" min="0" max="5" step="0.1">
         <span class="numbox"><input type="number" id="inEye" min="0" max="5" step="0.1"><i>m</i></span>
       </div>
     </section>
 
-    <section class="step">
+    <section class="step" id="stepPath">
       <header class="step-head">
         <span class="step-num">2</span>
-        <h2 data-i18n="s2.title">光路</h2>
+        <h2 data-i18n="s2.title">Ray path</h2>
         <button class="qmark" data-term="path" aria-label="?">?</button>
         <div class="menu-wrap presets-wrap">
-          <button class="btn small" id="btnPresets" aria-haspopup="true" aria-expanded="false"><span data-i18n="s2.presets">常见晕弧</span>
+          <button class="btn small" id="btnPresets" aria-haspopup="true" aria-expanded="false"><span data-i18n="s2.presets">Common arcs</span>
             <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
           </button>
           <div class="menu presets-pop" id="presetsPop" hidden></div>
@@ -94,37 +93,37 @@
       <div class="chain" id="chain"></div>
       <div class="msg" id="pathMsg"></div>
       <details class="crystal-det" id="crystalDet">
-        <summary><span data-i18n="crystal.pick">在晶体上点选面</span></summary>
+        <summary><span data-i18n="crystal.pick">Pick faces on the crystal</span></summary>
         <div class="crystal-box">
           <canvas id="cvCrystal"></canvas>
           <div class="crystal-tools">
             <div class="seg mini" id="crySeg" role="radiogroup">
-              <button role="radio" data-cry="0" data-i18n="crystal.prism">棱柱</button>
-              <button role="radio" data-cry="1" data-i18n="crystal.pyramid">锥晶</button>
+              <button role="radio" data-cry="0" data-i18n="crystal.prism">Prism</button>
+              <button role="radio" data-cry="1" data-i18n="crystal.pyramid">Pyramid</button>
             </div>
             <div class="role-key" data-i18n="crystal.roles"></div>
             <div class="crystal-btns">
-              <button class="btn small" id="btnBack" data-i18n="crystal.back">退一格</button>
-              <button class="btn small" id="btnNewPath" data-i18n="crystal.newPath">+ 一条</button>
-              <button class="btn small" id="btnClear" data-i18n="crystal.clear">清空</button>
+              <button class="btn small" id="btnBack" data-i18n="crystal.back">Undo</button>
+              <button class="btn small" id="btnNewPath" data-i18n="crystal.newPath">+ Path</button>
+              <button class="btn small" id="btnClear" data-i18n="crystal.clear">Clear</button>
             </div>
           </div>
         </div>
-        <p class="note" data-i18n="faces.hint">底面 1 / 2 · 柱面 3–8 · 上锥 13–18 · 下锥 23–28</p>
+        <p class="note" data-i18n="faces.hint">basal 1 / 2 · prism 3–8 · upper pyramid 13–18 · lower 23–28</p>
       </details>
     </section>
 
-    <section class="step">
+    <section class="step" id="stepOrient">
       <header class="step-head">
         <span class="step-num">3</span>
-        <h2 data-i18n="s3.title">晶体取向</h2>
+        <h2 data-i18n="s3.title">Crystal orientation</h2>
         <button class="qmark" data-term="orientation" aria-label="?">?</button>
       </header>
       <div class="modes" id="modes" role="radiogroup">
-        <button role="radio" data-mode="plate"><b data-i18n="mode.plate">板晶</b><small>1</small></button>
+        <button role="radio" data-mode="plate"><b data-i18n="mode.plate">Plate</b><small>1</small></button>
         <button role="radio" data-mode="parry"><b>Parry</b><small>1</small></button>
-        <button role="radio" data-mode="custom"><b data-i18n="mode.custom">自定义</b><small>1</small></button>
-        <button role="radio" data-mode="column"><b data-i18n="mode.column">柱晶</b><small>2</small></button>
+        <button role="radio" data-mode="custom"><b data-i18n="mode.custom">Custom</b><small>1</small></button>
+        <button role="radio" data-mode="column"><b data-i18n="mode.column">Column</b><small>2</small></button>
         <button role="radio" data-mode="lowitz"><b>Lowitz</b><small>2</small></button>
       </div>
       <p class="mode-desc" id="modeDesc"></p>
@@ -139,43 +138,49 @@
         <span class="numbox"><input type="number" id="inTheta" min="-180" max="180" step="1"><i>°</i></span>
       </div>
       <div class="field-col" id="rowSurf">
-        <div class="field-lab"><span data-i18n="s3.surf">二自由度曲面</span><button class="qmark" data-term="surf2" aria-label="?">?</button></div>
+        <div class="field-lab"><span data-i18n="s3.surf">2-DOF surface</span><button class="qmark" data-term="surf2" aria-label="?">?</button></div>
         <select id="selSurf"></select>
       </div>
     </section>
 
     <details class="more" id="more">
-      <summary><span data-i18n="more.title">更多选项</span> <span class="more-tags" id="moreTags"></span></summary>
+      <summary><span data-i18n="more.title">More options</span> <span class="more-tags" id="moreTags"></span></summary>
       <div class="more-body">
+        <!-- 灯距: 眼高为 0 时只是整个场景的比例尺 (天空里的样子不变), 平时用不着调 -->
+        <div class="slider-row">
+          <label for="slDist" class="lbl" data-i18n="s1.dist">Distance D</label>
+          <input type="range" id="slDist" min="0" max="1000" step="1">
+          <span class="numbox"><input type="number" id="inDist" min="1" max="300" step="1"><i>m</i></span>
+        </div>
         <div class="field-row">
-          <span class="lbl" data-i18n="more.quality">精度</span>
+          <span class="lbl" data-i18n="more.quality">Quality</span>
           <div class="seg mini" id="qSeg" role="radiogroup">
-            <button role="radio" data-q="0" data-i18n="more.qLow">低</button>
-            <button role="radio" data-q="1" data-i18n="more.qMid">中</button>
-            <button role="radio" data-q="2" data-i18n="more.qHigh">高</button>
+            <button role="radio" data-q="0" data-i18n="more.qLow">Low</button>
+            <button role="radio" data-q="1" data-i18n="more.qMid">Medium</button>
+            <button role="radio" data-q="2" data-i18n="more.qHigh">High</button>
           </div>
         </div>
         <div class="field-row">
-          <label for="inMaxD" class="lbl" data-i18n="more.maxDist">截断距离</label>
+          <label for="inMaxD" class="lbl" data-i18n="more.maxDist">Truncation</label>
           <span class="numbox"><input type="number" id="inMaxD" min="5" max="500" step="5"><i>m</i></span>
           <button class="qmark" data-term="maxDist" aria-label="?">?</button>
         </div>
         <div class="field-row">
-          <label for="inN" class="lbl" data-i18n="more.n">折射率 n</label>
+          <label for="inN" class="lbl" data-i18n="more.n">Refractive index n</label>
           <span class="numbox"><input type="number" id="inN" min="1.01" max="2" step="0.001"></span>
-          <button class="link" id="btnNReset" data-i18n="more.nReset">恢复 1.31</button>
+          <button class="link" id="btnNReset" data-i18n="more.nReset">Reset to 1.31</button>
         </div>
         <div class="field-row">
-          <label for="inApexUp" class="lbl" data-i18n="more.apexUp">上锥顶角</label>
+          <label for="inApexUp" class="lbl" data-i18n="more.apexUp">Upper apex</label>
           <span class="numbox"><input type="number" id="inApexUp" min="2" max="178" step="0.5"><i>°</i></span>
           <span class="miller" id="millerUp"></span>
         </div>
         <div class="field-row">
-          <label for="inApexLo" class="lbl" data-i18n="more.apexLo">下锥顶角</label>
+          <label for="inApexLo" class="lbl" data-i18n="more.apexLo">Lower apex</label>
           <span class="numbox"><input type="number" id="inApexLo" min="2" max="178" step="0.5"><i>°</i></span>
           <span class="miller" id="millerLo"></span>
         </div>
-        <p class="note" data-i18n="more.method"></p>
+        <p class="note" data-i18n="more.method">Method: one degree of freedom = light-cone method (h scan + ψ scan) in closed form + boundary engine v4; two degrees = light-point caustic × light-cone mapping + endpoint h-continuation. No ray-tracing samples.</p>
       </div>
     </details>
   </aside>
@@ -184,28 +189,28 @@
   <main class="stage" id="stage">
     <div class="stage-bar">
       <div class="seg view-switch" id="viewSeg" role="radiogroup">
-        <button role="radio" data-view="split" data-i18n="view.split">并排</button>
-        <button role="radio" data-view="3d" data-i18n="view.3d">3D 场景</button>
-        <button role="radio" data-view="sky" data-i18n="view.sky">观测者天空</button>
+        <button role="radio" data-view="split" data-i18n="view.split">Side by side</button>
+        <button role="radio" data-view="3d" data-i18n="view.3d">3D scene</button>
+        <button role="radio" data-view="sky" data-i18n="view.sky">Observer sky</button>
       </div>
       <div class="grow"></div>
       <div class="colorbar" id="colorbar" hidden><span class="cb-lab" id="cbLab"></span><span class="cb-min" id="cbMin"></span><canvas id="cvBar" width="120" height="8"></canvas><span class="cb-max" id="cbMax"></span></div>
       <button class="btn small panel-toggle" id="btnPanel" aria-pressed="true">
         <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12.5 4v12" stroke="currentColor" stroke-width="1.5"/></svg>
-        <span data-i18n="bar.panel">显示设置</span>
+        <span data-i18n="bar.panel">Display</span>
       </button>
     </div>
     <div class="views" id="views">
       <section class="pane pane3d" id="pane3d">
         <header class="pane-head">
-          <b data-i18n="view.3dTitle">三维晕面</b>
+          <b data-i18n="view.3dTitle">Halo surface in 3D</b>
           <span class="qmark-lite" data-i18n-title="view.3dHint" title="">?</span>
           <div class="grow"></div>
           <div class="seg mini cam-seg">
-            <button data-cam="oblique" data-i18n="cam.oblique">斜看</button>
-            <button data-cam="side" data-i18n="cam.side">侧面</button>
-            <button data-cam="top" data-i18n="cam.top">俯视</button>
-            <button data-cam="eye" data-i18n="cam.eye">从眼睛</button>
+            <button data-cam="oblique" data-i18n="cam.oblique">Oblique</button>
+            <button data-cam="side" data-i18n="cam.side">Side</button>
+            <button data-cam="top" data-i18n="cam.top">Top</button>
+            <button data-cam="eye" data-i18n="cam.eye">Eye</button>
           </div>
         </header>
         <div class="pane-body">
@@ -216,13 +221,13 @@
       </section>
       <section class="pane panesky" id="paneSky">
         <header class="pane-head">
-          <b data-i18n="view.skyTitle">观测者看到的天空</b>
+          <b data-i18n="view.skyTitle">Observer’s sky</b>
           <span class="qmark-lite" data-i18n-title="view.skyHint" title="">?</span>
           <div class="grow"></div>
           <div class="seg mini look-seg">
-            <button data-look="lamp" data-i18n="look.lamp">朝灯</button>
-            <button data-look="zenith" data-i18n="look.zenith">天顶</button>
-            <button data-look="anti" data-i18n="look.anti">背灯</button>
+            <button data-look="lamp" data-i18n="look.lamp">Lamp</button>
+            <button data-look="zenith" data-i18n="look.zenith">Zenith</button>
+            <button data-look="anti" data-i18n="look.anti">Away</button>
           </div>
           <select id="selLens" class="small"></select>
           <span class="numbox small"><input type="number" id="inFov" min="5" max="360" step="5"><i>°</i></span>
@@ -240,9 +245,9 @@
   <!-- ================= 右: 显示 / 工具 / 结果 ================= -->
   <aside class="read panel" id="read">
     <div class="seg read-tabs" id="readTabs" role="tablist">
-      <button role="tab" data-rt="layers" data-i18n="rt.layers">显示</button>
-      <button role="tab" data-rt="probe" data-i18n="rt.probe">切片工具</button>
-      <button role="tab" data-rt="res"><span data-i18n="rt.res">结果</span><i class="dot-badge" id="resBadge" hidden></i></button>
+      <button role="tab" data-rt="layers" data-i18n="rt.layers">Layers</button>
+      <button role="tab" data-rt="probe" data-i18n="rt.probe">Tools</button>
+      <button role="tab" data-rt="res"><span data-i18n="rt.res">Results</span><i class="dot-badge" id="resBadge" hidden></i></button>
     </div>
 
     <section class="rt-page" data-page="layers">
@@ -252,17 +257,17 @@
     <section class="rt-page" data-page="probe">
       <div class="probe">
         <div class="probe-head">
-          <label class="switch"><input type="checkbox" id="ckCone"><span class="sw"></span><b data-i18n="probe.cone">锥切片</b></label>
+          <label class="switch"><input type="checkbox" id="ckCone"><span class="sw"></span><b data-i18n="probe.cone">Cone slice</b></label>
           <button class="qmark" data-term="cone" aria-label="?">?</button>
         </div>
         <div class="probe-body" id="coneBody">
           <div class="slider-row">
-            <label for="slConeH" class="lbl" data-i18n="probe.coneH">锥仰角 h</label>
+            <label for="slConeH" class="lbl" data-i18n="probe.coneH">Elevation h</label>
             <input type="range" id="slConeH" min="-89" max="89" step="0.5">
             <span class="numbox"><input type="number" id="inConeH" min="-89" max="89" step="0.5"><i>°</i></span>
           </div>
           <div class="slider-row">
-            <label for="slConeA" class="lbl" data-i18n="probe.opacity">不透明度</label>
+            <label for="slConeA" class="lbl" data-i18n="probe.opacity">Opacity</label>
             <input type="range" id="slConeA" min="0" max="100" step="1">
           </div>
           <p class="probe-status" id="coneStatus"></p>
@@ -270,7 +275,7 @@
       </div>
       <div class="probe">
         <div class="probe-head">
-          <label class="switch"><input type="checkbox" id="ckShell"><span class="sw"></span><b data-i18n="probe.shell">发散度球壳</b></label>
+          <label class="switch"><input type="checkbox" id="ckShell"><span class="sw"></span><b data-i18n="probe.shell">Divergency shell</b></label>
           <button class="qmark" data-term="shell" aria-label="?">?</button>
         </div>
         <div class="probe-body" id="shellBody">
@@ -280,12 +285,12 @@
             <span class="numbox wide"><input type="number" id="inKappa" min="-3" max="3" step="0.01"></span>
           </div>
           <div class="slider-row">
-            <label for="inRad" class="lbl" data-i18n="probe.radius">半径 r</label>
+            <label for="inRad" class="lbl" data-i18n="probe.radius">Radius r</label>
             <span class="numbox wide"><input type="number" id="inRad" min="0.001" max="1000000" step="0.1"><i>m</i></span>
-            <label class="switch mini"><input type="checkbox" id="ckSphere"><span class="sw"></span><span data-i18n="probe.sphere">球面</span></label>
+            <label class="switch mini"><input type="checkbox" id="ckSphere"><span class="sw"></span><span data-i18n="probe.sphere">Sphere</span></label>
           </div>
           <div class="slider-row">
-            <label for="slShellA" class="lbl" data-i18n="probe.opacity">不透明度</label>
+            <label for="slShellA" class="lbl" data-i18n="probe.opacity">Opacity</label>
             <input type="range" id="slShellA" min="0" max="100" step="1">
           </div>
           <p class="probe-status" id="shellStatus"></p>
@@ -293,39 +298,39 @@
       </div>
       <div class="probe">
         <div class="probe-head">
-          <label class="switch"><input type="checkbox" id="ckBg"><span class="sw"></span><b data-i18n="bg.title">底图对比</b></label>
+          <label class="switch"><input type="checkbox" id="ckBg"><span class="sw"></span><b data-i18n="bg.title">Photo overlay</b></label>
           <button class="qmark" data-term="bg" aria-label="?">?</button>
-          <label class="switch mini"><input type="checkbox" id="ckBgEdit"><span class="sw"></span><span data-i18n="bg.edit">鼠标拖图</span></label>
+          <label class="switch mini"><input type="checkbox" id="ckBgEdit"><span class="sw"></span><span data-i18n="bg.edit">Drag photo</span></label>
         </div>
         <div class="probe-body" id="bgBody">
           <div class="crystal-btns">
-            <button class="btn small" id="btnBgLoad" data-i18n="bg.load">载入底图</button>
-            <button class="btn small" id="btnBgReset" data-i18n="bg.reset">重置图片</button>
-            <button class="btn small" id="btnBgClear" data-i18n="bg.clear">清除底图</button>
+            <button class="btn small" id="btnBgLoad" data-i18n="bg.load">Load photo</button>
+            <button class="btn small" id="btnBgReset" data-i18n="bg.reset">Reset photo</button>
+            <button class="btn small" id="btnBgClear" data-i18n="bg.clear">Clear photo</button>
             <input type="file" id="fileBg" accept="image/*" hidden>
           </div>
           <div class="slider-row">
-            <label for="slBgScale" class="lbl" data-i18n="bg.scale">缩放</label>
+            <label for="slBgScale" class="lbl" data-i18n="bg.scale">Scale</label>
             <input type="range" id="slBgScale" min="-200" max="130" step="1">
             <span class="numbox wide"><input type="number" id="inBgScale" min="0.01" max="20" step="0.01"><i>×</i></span>
           </div>
           <div class="slider-row">
-            <label for="slBgX" class="lbl" data-i18n="bg.offX">左右</label>
+            <label for="slBgX" class="lbl" data-i18n="bg.offX">Left/right</label>
             <input type="range" id="slBgX" min="-300" max="300" step="1">
             <span class="numbox wide"><input type="number" id="inBgX" min="-3" max="3" step="0.01"></span>
           </div>
           <div class="slider-row">
-            <label for="slBgY" class="lbl" data-i18n="bg.offY">上下</label>
+            <label for="slBgY" class="lbl" data-i18n="bg.offY">Up/down</label>
             <input type="range" id="slBgY" min="-300" max="300" step="1">
             <span class="numbox wide"><input type="number" id="inBgY" min="-3" max="3" step="0.01"></span>
           </div>
           <div class="slider-row">
-            <label for="slBgRot" class="lbl" data-i18n="bg.rot">旋转</label>
+            <label for="slBgRot" class="lbl" data-i18n="bg.rot">Rotate</label>
             <input type="range" id="slBgRot" min="-1800" max="1800" step="1">
             <span class="numbox wide"><input type="number" id="inBgRot" min="-180" max="180" step="0.1"><i>°</i></span>
           </div>
           <div class="slider-row">
-            <label for="slHaloT" class="lbl" data-i18n="bg.haloT">晕透明</label>
+            <label for="slHaloT" class="lbl" data-i18n="bg.haloT">Halo transp.</label>
             <input type="range" id="slHaloT" min="0" max="100" step="1">
             <span class="numbox wide"><input type="number" id="inHaloT" min="0" max="100" step="1"><i>%</i></span>
           </div>
@@ -343,7 +348,7 @@
 <!-- 术语 -->
 <div class="tip" id="tip" role="tooltip" hidden></div>
 <dialog class="glossary" id="glossary">
-  <header><h2 data-i18n="gl.title">术语</h2><button class="icon-btn" id="btnGlClose" aria-label="close">✕</button></header>
+  <header><h2 data-i18n="gl.title">Glossary</h2><button class="icon-btn" id="btnGlClose" aria-label="close">✕</button></header>
   <div class="gl-body" id="glBody"></div>
 </dialog>
 

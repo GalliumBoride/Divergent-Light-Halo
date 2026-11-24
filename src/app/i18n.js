@@ -1,15 +1,17 @@
 // 界面语言: 简体中文 / English. 文字在 strings.js ({ 键: [中文, English] }) 与 terms.js (术语解释).
 // t('键', {变量}); HTML 里带 data-i18n / data-i18n-title / -aria / -ph 的元素由 applyI18n 换字.
 
-import STR from './strings.js';
+import BASE from './strings.js';
+import TOUR from './tourtext.js';
 import TERMS from './terms.js';
 
-let cur = 'zh';
+const STR = { ...BASE, ...TOUR };
 
+let cur = 'en';
+
+// 默认英文; 只有访客自己点过语言开关 (存档里记着) 才用存下来的那个 —— 不再按浏览器语言猜
 export function detectLang(saved) {
-  if (saved === 'zh' || saved === 'en') return saved;
-  const first = String((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase();
-  return first.startsWith('zh') ? 'zh' : 'en';
+  return saved === 'zh' || saved === 'en' ? saved : 'en';
 }
 export function setLang(code) {
   cur = code === 'en' ? 'en' : 'zh';

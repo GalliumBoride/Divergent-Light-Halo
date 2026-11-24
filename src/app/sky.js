@@ -304,7 +304,7 @@ class SkyGL {
   }
 
   // bgQuad: 底图四角的屏幕坐标 [左上, 右上, 左下, 右下] (不画底图时 null); haloA: 晕本身的不透明度倍数 (「晕透明」)
-  render(p, V, dpr, mirror, bgQuad = null, haloA = 1) {
+  render(p, V, dpr, mirror, bgQuad = null, haloA = 1, surfA = 1) {
     const gl = this.gl;
     if (!gl) return;
     gl.viewport(0, 0, this.cv.width, this.cv.height);
@@ -338,7 +338,7 @@ class SkyGL {
     if (this.meshList && this.meshList.length) {
       const pr = this.pm;
       gl.useProgram(pr.p); setU(pr);
-      gl.uniform1f(pr.u.uAlpha, 0.62 * haloA); gl.uniform1f(pr.u.uPt, 0);
+      gl.uniform1f(pr.u.uAlpha, 0.62 * haloA * surfA); gl.uniform1f(pr.u.uPt, 0);      // surfA: 晕面的不透明度选项
       gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS);
       gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       for (const ys of sides) {
@@ -440,6 +440,7 @@ export class SkyView {
   setBgImage(src, iw, ih) { this.gpu.setBgImage(src); this.bgImg = src ? { iw, ih } : null; this.draw(); }
   setBg(o) { Object.assign(this.bg, o); this.cv.style.cursor = this.bg.edit && this.bgImg ? 'move' : ''; this.draw(); }
   setHaloAlpha(a) { this.haloA = a; this.draw(); }
+  setSurfAlpha(a) { this.surfA = a; this.draw(); }      // 晕面 (网格) 的不透明度选项
   get maxTex() { return this.gpu.maxTex; }
   // 画框: 照片按长宽比等比放进视图 (没有照片时 null = 整个视图)
   frame() {
@@ -566,7 +567,7 @@ export class SkyView {
     const fr = this.frame();
     p.set(V.az, V.el, V.fov, V.lens, W, H, fr);
     const S = this.S;
-    this.gpu.render(p, V, this.dpr, !!(S && S.mirror), this._bgQuad(fr), this.haloA);
+    this.gpu.render(p, V, this.dpr, !!(S && S.mirror), this._bgQuad(fr), this.haloA, this.surfA ?? 1);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.cv.width, this.cv.height);
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -605,7 +606,7 @@ export class SkyView {
     const sides = S.mirror ? [1, -1] : [1];
     for (const ln of S.lines) {
       if (ln.only3d) continue;
-      const al = (ln.alpha ?? 1) * (ln.body ? this.haloA : 1);      // body: 晕本身 (二自由度层线), 跟「晕透明」走
+      const al = (ln.alpha ?? 1) * (ln.body ? this.haloA * (this.surfA ?? 1) : 1);      // body: 晕本身 (二自由度层线), 跟「晕透明」与晕面的不透明度走
       if (!(al > 0.003)) continue;
       ctx.lineWidth = ln.width || 1.6;
       ctx.setLineDash(ln.dash || []);

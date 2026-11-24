@@ -49,6 +49,8 @@ function dotTexture() {
   return t;
 }
 
+const SORT_CNT = new Uint32Array(65536);       // _sortHalo 的计数桶
+
 export class Scene3D {
   constructor(host) {
     this.host = host;
@@ -72,6 +74,7 @@ export class Scene3D {
     this.dirty = true;
     this.active = true;
     this.userMoved = false;
+    this.surfAlpha = 1;                // 晕面的不透明度 (setSurfAlpha)
     this.renderer.domElement.addEventListener('pointerdown', () => { this.userMoved = true; });
     this.renderer.domElement.addEventListener('wheel', () => { this.userMoved = true; }, { passive: true });
     new ResizeObserver(() => { this._resize(); this.dirty = true; }).observe(host);
@@ -86,6 +89,61 @@ export class Scene3D {
   }
 
   setActive(on) { this.active = on; if (on) { this._resize(); this.dirty = true; } }
+
+  // 晕面的不透明度 (1 = 不透明, 原来的画法). 不到 1 时晕面按半透明混合: 重叠的几层都看得见, 压在后面的线也透出来.
+  //   半透明的面要由远到近画才对 —— 不排序的话重叠的几层按三角形在数组里的次序混合, 一片斑驳. 所以相机一动就把每张
+  //   网格的三角形按离相机的远近重排一遍 (_sortHalo: 计数排序, 十几万个三角形几毫秒)
+  setSurfAlpha(a) {
+    a = Math.max(0.05, Math.min(1, a));
+    if (a === this.surfAlpha) return;
+    this.surfAlpha = a;
+    const m = this.mats.get('mesh');
+    if (m) this._applySurfAlpha(m);
+    // 画成线的晕面 (二自由度层线、焦线) 也跟着变淡: 换成同参数、另一个不透明度的线材质
+    this.content.traverse(o => { const b = o.userData.bodyLine; if (b) o.material = this._lineMat(b.col, b.width, { ...b.o, alpha: (b.o.alpha ?? 1) * a }); });
+    this.dirty = true;
+  }
+  _applySurfAlpha(m) {
+    const tr = this.surfAlpha < 0.999;
+    m.transparent = tr; m.opacity = tr ? this.surfAlpha : 1; m.depthWrite = !tr;
+    m.needsUpdate = true;
+  }
+  _sortHalo() {
+    const cam = this.camera.position, list = [];
+    this.content.traverse(o => {
+      if (!o.userData.halo) return;
+      const g = o.geometry, P = g.attributes.position.array, nT = Math.floor(P.length / 9);
+      if (!nT) return;
+      const cx = cam.x, cy = cam.y * o.scale.y, cz = cam.z;       // 相机在这张网格自己坐标里的位置 (镜像副本 y 反号)
+      let st = o.userData.sort;
+      if (!st || st.n !== nT) {
+        st = o.userData.sort = { n: nT, key: new Float32Array(nT), idx: new Uint32Array(3 * nT), cam: null, cen: [0, 0, 0] };
+        const stp = Math.max(1, Math.floor(nT / 4000));
+        let k = 0;
+        for (let t = 0; t < nT; t += stp, k++) { st.cen[0] += P[9 * t]; st.cen[1] += P[9 * t + 1]; st.cen[2] += P[9 * t + 2]; }
+        st.cen = st.cen.map(v => v / Math.max(1, k));
+        g.setIndex(new THREE.BufferAttribute(st.idx, 1));
+      }
+      list.push([Math.hypot(st.cen[0] - cx, st.cen[1] - cy, st.cen[2] - cz), o]);
+      if (st.cam && Math.hypot(st.cam[0] - cx, st.cam[1] - cy, st.cam[2] - cz) < 1e-5 * (1 + Math.hypot(cx, cy, cz))) return;
+      st.cam = [cx, cy, cz];
+      const key = st.key;
+      let lo = Infinity, hi = -Infinity;
+      for (let t = 0, o9 = 0; t < nT; t++, o9 += 9) {
+        const x = (P[o9] + P[o9 + 3] + P[o9 + 6]) / 3 - cx, y = (P[o9 + 1] + P[o9 + 4] + P[o9 + 7]) / 3 - cy, z = (P[o9 + 2] + P[o9 + 5] + P[o9 + 8]) / 3 - cz;
+        const d = x * x + y * y + z * z;
+        key[t] = d; if (d < lo) lo = d; if (d > hi) hi = d;
+      }
+      // 计数排序 (65536 桶), 远的在前
+      const NB = 65536, cnt = SORT_CNT.fill(0), sc = (NB - 1) / Math.max(1e-30, hi - lo), idx = st.idx;
+      for (let t = 0; t < nT; t++) cnt[NB - 1 - ((key[t] - lo) * sc | 0)]++;
+      for (let b = 0, acc = 0; b < NB; b++) { const c = cnt[b]; cnt[b] = acc; acc += c; }
+      for (let t = 0; t < nT; t++) { const k = 3 * cnt[NB - 1 - ((key[t] - lo) * sc | 0)]++; idx[k] = 3 * t; idx[k + 1] = 3 * t + 1; idx[k + 2] = 3 * t + 2; }
+      g.index.needsUpdate = true;
+    });
+    // 几张网格之间 (原件与镜像副本、几条光路): 整张离相机远的先画
+    list.sort((a, b) => b[0] - a[0]).forEach(([, o], i) => { o.renderOrder = 10 + i; });
+  }
 
   _resize() {
     const r = this.host.getBoundingClientRect();
@@ -212,7 +270,7 @@ export class Scene3D {
     };
     if (S) {
       for (const cl of S.clouds) use(`C${oid(cl.pts)}|${cl.cols ? oid(cl.cols) : cl.col}|${cl.size}|${cl.alpha}`, () => this._cloud(cl));
-      for (const m of S.meshes || []) use(`M${oid(m.pos)}|${m.cols ? oid(m.cols) : m.col}`, () => this._mesh(m));
+      for (const m of S.meshes || []) use(`M${oid(m.pos)}|${m.cols ? oid(m.cols) : m.col}`, () => this._mesh(m, mir));
       for (const ln of S.lines) {
         if (ln.skyOnly) continue;
         use(`L${ln.segs.map(oid).join(',')}|${ln.segCols ? oid(ln.segCols) : ln.col}|${ln.width}|${ln.dash ? 1 : 0}|${ln.alpha}|${this.span}`, () => this._line(ln));
@@ -251,7 +309,7 @@ export class Scene3D {
   // 晕面网格: 顶点色 × 烘焙的双面明暗 (MeshBasic, 不依赖灯光单位). 不透明 (半透明时重叠的两层按三角形次序混合, 一片斑驳);
   // 明暗用引擎给的每顶点平滑法向; 光源都在 xz 平面 (另加 |n_y| 项), 镜像副本与原件明暗完全一样, 两者重合处看不出打架.
   // 网格略往后推 (polygonOffset), 压在面上的边界 / 焦散线不被挡.
-  _mesh(m) {
+  _mesh(m, mir = 0) {
     const P = m.pos, nV = P.length / 3;
     if (!nV) return null;
     const N = m.nrm || null;
@@ -278,13 +336,35 @@ export class Scene3D {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(P, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    return new THREE.Mesh(g, this._mat('mesh', () => new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide,
-      polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 })));
+    const mat = this._mat('mesh', () => {
+      const mm = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 });
+      this._applySurfAlpha(mm);
+      return mm;
+    });
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.userData.halo = true;
+    if (!mir) return mesh;
+    // 镜像副本: 共用顶点数据, 但有自己的几何体 (半透明时它的三角形次序与原件不同, 各排各的)
+    const g2 = new THREE.BufferGeometry();
+    g2.setAttribute('position', g.getAttribute('position'));
+    g2.setAttribute('color', g.getAttribute('color'));
+    const m2 = new THREE.Mesh(g2, mat);
+    m2.scale.y = -1; m2.userData.halo = true;
+    const grp = new THREE.Group();
+    grp.add(mesh, m2);
+    grp.userData.mirror = false;       // setScene 不必再克隆一份
+    return grp;
   }
 
   _line(ln) {
     const pos = segPositions(ln.segs3d || ln.segs);
     if (pos.length === 0) return null;
+    // body: 这组线就是晕面本身 (层线、焦线) → 不透明度再乘上晕面的不透明度; 参数记在 userData 里 (克隆镜像副本时带过去), setSurfAlpha 靠它换材质
+    const make = (g, col, width, o) => {
+      const obj = new LineSegments2(g, this._lineMat(col, width, ln.body ? { ...o, alpha: (o.alpha ?? 1) * this.surfAlpha } : o));
+      if (ln.body) obj.userData.bodyLine = { col, width, o };
+      return obj;
+    };
     const g = new LineSegmentsGeometry(); g.setPositions(pos);
     if (ln.segCols) {                 // 每条一种颜色 (二自由度 h 层)
       const cols = new Float32Array(pos.length);
@@ -301,13 +381,13 @@ export class Scene3D {
         const buf = new THREE.InstancedInterleavedBuffer(al, 2, 1);
         g.setAttribute('instanceAlphaStart', new THREE.InterleavedBufferAttribute(buf, 1, 0));
         g.setAttribute('instanceAlphaEnd', new THREE.InterleavedBufferAttribute(buf, 1, 1));
-        const obj = new LineSegments2(g, this._lineMat([255, 255, 255], (ln.width || 1.3) * 1.15, { alpha: ln.alpha ?? 1, vc: true, va: true }));
+        const obj = make(g, [255, 255, 255], (ln.width || 1.3) * 1.15, { alpha: ln.alpha ?? 1, vc: true, va: true });
         obj.renderOrder = 1;            // 在其余线之后画 (它不写深度)
         return obj;
       }
-      return new LineSegments2(g, this._lineMat([255, 255, 255], (ln.width || 1.3) * 1.15, { alpha: ln.alpha ?? 1, vc: true }));
+      return make(g, [255, 255, 255], (ln.width || 1.3) * 1.15, { alpha: ln.alpha ?? 1, vc: true });
     }
-    const obj = new LineSegments2(g, this._lineMat(ln.col, (ln.width || 1.6) * 1.15, { dashed: !!ln.dash, alpha: ln.alpha ?? 1, dashSize: this.span * 0.012, gapSize: this.span * 0.008 }));
+    const obj = make(g, ln.col, (ln.width || 1.6) * 1.15, { dashed: !!ln.dash, alpha: ln.alpha ?? 1, dashSize: this.span * 0.012, gapSize: this.span * 0.008 });
     if (ln.dash) obj.computeLineDistances();
     return obj;
   }
@@ -413,6 +493,7 @@ export class Scene3D {
   }
 
   _render() {
+    if (this.surfAlpha < 0.999) this._sortHalo();
     this.renderer.render(this.scene, this.camera);
     // 灯 / 眼 文字标签
     if (this.labels) {

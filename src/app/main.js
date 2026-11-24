@@ -8,6 +8,7 @@ import { SkyView, LENS_COUNT, fovMax } from './sky.js';
 import { Scene3D } from './scene3d.js';
 import { CrystalPreview } from './crystal.js';
 import { t, term, termKeys, setLang, getLang, detectLang, applyI18n } from './i18n.js';
+import { createTour, tourSeen } from './tour.js';
 import { PRESETS } from './presets.js';
 import { distTo, FILL_LO, FILL_HI } from './spacing.js';
 import { parsePath, parseMultiPaths, faceNumFromCompact } from '../engine/crystal.js';
@@ -34,13 +35,35 @@ function cmap(u) {
   const i = Math.min(VIRIDIS.length - 2, Math.floor(u)), f = u - i, a = VIRIDIS[i], b = VIRIDIS[i + 1];
   return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
 }
+// 相对观测者的着色 (首选): 离眼的距离 → 近绿远蓝; 相对眼的高度差 |Δz| → 越高 (越低) 越暗.
+//   'dist' 只按距离, 'height' 只按高度 (一个底色, 只变明暗), 'obs' 两个一起用.
+//   两个量都按开方铺色: 晕面的结构大多挤在灯眼附近, 线性铺的话近处全是一个颜色. 色条按同一规律画, 上面的读数仍是线性的
+const NEARFAR = [[92, 200, 84], [34, 170, 150], [48, 100, 218]];
+function nearFar(u) {
+  u = clamp(u, 0, 1) * (NEARFAR.length - 1);
+  const i = Math.min(NEARFAR.length - 2, Math.floor(u)), f = u - i, a = NEARFAR[i], b = NEARFAR[i + 1];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+const HEIGHT_BASE = [70, 178, 140], HEIGHT_DARK = 0.62;      // 只按高度时的底色; 最高处亮度降到 38%
+const OBS_MODES = ['obs', 'dist', 'height'], RANGE_MODES = ['h', 'rho', 'obs', 'dist', 'height'];
+const heightTone = (az, hmax) => 1 - HEIGHT_DARK * Math.sqrt(clamp(az / Math.max(1e-9, hmax), 0, 1));
+const distTone = (d, lo, hi) => Math.sqrt(clamp((d - lo) / Math.max(1e-9, hi - lo), 0, 1));
+// rng: 'dist' → [近, 远]; 'height' → [0, 最大 |Δz|]; 'obs' → [近, 远, 最大 |Δz|].  (dx, dy, dz) = 点 − 眼
+function obsColor(mode, rng, dx, dy, dz) {
+  if (mode === 'height') { const k = heightTone(Math.abs(dz), rng[1]); return [HEIGHT_BASE[0] * k, HEIGHT_BASE[1] * k, HEIGHT_BASE[2] * k]; }
+  const c = nearFar(distTone(Math.hypot(dx, dy, dz), rng[0], rng[1]));
+  if (mode === 'dist') return c;
+  const k = heightTone(Math.abs(dz), rng[2]);
+  return [c[0] * k, c[1] * k, c[2] * k];
+}
 
 // ============================================================ 状态
 const DEFAULTS = {
-  elev: 10, dist: 15, eye: 0,
+  ver: 4,                              // 存档版本 (见 loadState 里的一次性迁移)
+  elev: 10, dist: 20, eye: 0,
   paths: '3-5', mode: 'parry', zeta: -90, theta: 0, colZeta: -90, lowTheta: 0, surf2: 'caustic',
   n: 1.31, apexUp: 56, apexLo: 56, q: 0, maxDist: 80, pyr: false,
-  lay: { surf: true, pts: false, colorBy: 'h', style2: 'lines', bEntry: true, bMirror: true, bTir: true, bSeam: true, bTurn: true, bCusp: true, bRim: true,
+  lay: { surf: true, pts: false, colorBy: 'obs', surfA: 100, style2: 'lines', bEntry: true, bMirror: true, bTir: true, bSeam: true, bTurn: true, bCusp: true, bRim: true,
          caustic: false, cSeam: false, cAsym: true, parArc: true, ref22: false, foci: true, ground: true, mirror: true },
   cone: { on: false, h: 22, alpha: 30 },
   shell: { on: false, kappa: -0.301, r: 7.5, master: 'kappa', sphere: true, alpha: 12 },
@@ -49,9 +72,15 @@ const DEFAULTS = {
   panel: true, rt: 'layers', crystalOpen: false,
 };
 const STORE = 'divergent-light-halo.v2';
+const PRETOUR = STORE + '.pretour';    // 新手引导开始前存下的那份设置 (引导正常结束时删掉)
 function loadState() {
   let s = null;
-  try { s = JSON.parse(localStorage.getItem(STORE) || 'null'); } catch (e) { s = null; }
+  try {
+    // 引导途中刷新 / 关掉了页面: 换回引导开始前的设置 (引导用的例子不该顶替访客自己的设置)
+    const pre = localStorage.getItem(PRETOUR);
+    if (pre) { localStorage.setItem(STORE, pre); localStorage.removeItem(PRETOUR); }
+    s = JSON.parse(localStorage.getItem(STORE) || 'null');
+  } catch (e) { s = null; }
   const d = structuredClone(DEFAULTS);
   if (s && typeof s === 'object') {
     for (const k of Object.keys(d)) {
@@ -59,6 +88,14 @@ function loadState() {
       if (d[k] && typeof d[k] === 'object' && !Array.isArray(d[k])) Object.assign(d[k], s[k]);
       else d[k] = s[k];
     }
+    // 旧存档 (没有 ver, 或 < 3) 迁移一次: 着色换成新的首选 (相对观测者: 近绿远蓝、越高越暗); 灯距还是旧默认 15 m 的改成 20 m
+    if (!(s.ver >= 3)) {
+      d.lay.colorBy = DEFAULTS.lay.colorBy;
+      if (d.dist === 15) d.dist = DEFAULTS.dist;
+    }
+    // < 4: 默认语言改成了英文. 旧存档里的语言多半是按浏览器语言猜出来的 (那时每次启动都存), 清掉一次; 此后只记访客自己点的
+    if (!(s.ver >= 4)) d.lang = null;
+    d.ver = DEFAULTS.ver;
   }
   return d;
 }
@@ -619,15 +656,21 @@ function colorize(cl, mode, ip, rng) {
   if (cl.colKey === key) return cl.cols;
   const P = cl.pts, n = P.length / 3;
   if (mode === 'mono' || mode === 'path') { cl.cols = null; cl.colKey = key; return null; }
+  if (!rng) { cl.cols = null; cl.colKey = key; return null; }
   const cols = new Uint8Array(3 * n);
   const { L, E } = scene(), D = baseline();
   for (let i = 0; i < n; i++) {
-    const v = mode === 'h' ? hOf(P, i, L) : rhoOf(P, i, E, D);
-    const c = cmap((v - rng[0]) / Math.max(1e-9, rng[1] - rng[0]));
+    const c = ptCol(mode, rng, P, i, L, E, D);
     cols[3 * i] = c[0]; cols[3 * i + 1] = c[1]; cols[3 * i + 2] = c[2];
   }
   cl.cols = cols; cl.colKey = key;
   return cols;
+}
+// 一点的颜色 (mode 是带范围的着色之一; hv: 已知的灯处仰角, 不给就由位置算)
+function ptCol(mode, rng, P, i, L, E, D, hv) {
+  if (mode === 'h') return cmap(((hv === undefined ? hOf(P, i, L) : hv) - rng[0]) / Math.max(1e-9, rng[1] - rng[0]));
+  if (mode === 'rho') return cmap((rhoOf(P, i, E, D) - rng[0]) / Math.max(1e-9, rng[1] - rng[0]));
+  return obsColor(mode, rng, P[3 * i] - E[0], P[3 * i + 1] - E[1], P[3 * i + 2] - E[2]);
 }
 function hOf(P, i, L) {
   const dx = P[3 * i] - L[0], dy = P[3 * i + 1] - L[1], dz = P[3 * i + 2] - L[2];
@@ -643,8 +686,27 @@ function surfPts(P) {
   return pathCloud(P).pts;
 }
 function colorRange(mode) {
-  if (!R || (mode !== 'h' && mode !== 'rho')) return null;
+  if (!R || !RANGE_MODES.includes(mode)) return null;
   const { L, E } = scene(), D = baseline();
+  if (OBS_MODES.includes(mode)) {
+    // 相对观测者: 离眼距离的范围与高度差 |Δz| 的最大值, 取自晕面上的点 (网格顶点; 没有网格时用层线 / 采样点)
+    let dlo = Infinity, dhi = 0, hmax = 0;
+    const scan = pts => {
+      if (!pts || !pts.length) return;
+      const n = pts.length / 3, st = Math.max(1, Math.floor(n / 40000));
+      for (let i = 0; i < n; i += st) {
+        const dz = pts[3 * i + 2] - E[2], d = Math.hypot(pts[3 * i] - E[0], pts[3 * i + 1] - E[1], dz);
+        if (d < dlo) dlo = d; if (d > dhi) dhi = d; if (Math.abs(dz) > hmax) hmax = Math.abs(dz);
+      }
+    };
+    for (const P of R.paths) {
+      scan(surfPts(P));
+      if (P.shell && P.shell.ok) scan(P.shell.pos);
+      else if (P.dof === 2) { for (const l of P.layers) if (l) for (const c of l.curves) scan(c.p || c); for (const l of P.dense) for (const c of l.curves) scan(c.p || c); }
+    }
+    if (!(dhi > dlo)) return null;
+    return mode === 'dist' ? [dlo, dhi] : mode === 'height' ? [0, Math.max(hmax, 1e-6)] : [dlo, dhi, Math.max(hmax, 1e-6)];
+  }
   let lo = Infinity, hi = -Infinity;
   const take = v => { if (v < lo) lo = v; if (v > hi) hi = v; };
   for (const P of R.paths) {
@@ -675,10 +737,9 @@ function meshColors(m, mode, rng) {
   const key = mode + '|' + rng.join(',');
   if (m.colCache && m.colCache.key === key) return m.colCache.cols;
   const pos = m.pos, n = pos.length / 3, cols = new Uint8Array(3 * n);
-  const { E } = scene(), D = baseline(), span = Math.max(1e-9, rng[1] - rng[0]);
+  const { L, E } = scene(), D = baseline(), byH = mode === 'h';
   for (let i = 0; i < n; i++) {
-    const v = mode === 'h' ? m.h[i] : rhoOf(pos, i, E, D);
-    const c = cmap((v - rng[0]) / span);
+    const c = ptCol(mode, rng, pos, i, L, E, D, byH ? m.h[i] : undefined);
     cols[3 * i] = c[0]; cols[3 * i + 1] = c[1]; cols[3 * i + 2] = c[2];
   }
   m.colCache = { key, cols };
@@ -812,10 +873,12 @@ function buildDL() {
       if (lay.surf && focal.length) dl.lines.push({ segs: focal, col: pcol, width: 2.6, alpha: 0.95, body: true });
     }
     if (lay.surf && sh && st2 !== 'mesh') {
-      // 层线 = 球壳轮廓. 按 h 着色时一条线上 h 是变的: 切成 32 个点一小段, 各按中点的 h 上色; 按 ρ 着色整条一个颜色
+      // 层线 = 球壳轮廓. 按 h (或高度) 着色时一条线上的颜色是变的: 切成 32 个点一小段, 各按中点上色;
+      //   按 ρ / 离眼距离着色整条一个颜色 (一层球壳上离眼等距)
       const lk = [lay.colorBy, rng ? rng.join(',') : '', pcol].join('|');
       if (!sh.LL || sh.LL.key !== lk) {
-        const D = baseline(), span = rng ? Math.max(1e-9, rng[1] - rng[0]) : 1, segs = [], segCols = [];
+        const D = baseline(), segs = [], segCols = [], cm = lay.colorBy;
+        const along = rng && (cm === 'h' || cm === 'height' || cm === 'obs'), whole = rng && (cm === 'rho' || cm === 'dist');
         // 画哪些层: 按与上一条画出来的层在天空里累计隔了多远, 等分成约 70 条 (每条至少隔 0.5°、至多 3°). 层是怎么加进来的
         //   (初始、天空间距 / 弦高加密、拓扑变化处二分、临界半径两侧) 不管, 画出来的层线疏密均匀 —— 否则二分与临界半径的层挤成密带
         let tot = 0;
@@ -828,13 +891,13 @@ function buildDL() {
           acc = 0;
           for (const c of row.curves) {
           const n = c.p.length / 3;
-          if (rng && lay.colorBy === 'h') {
+          if (along) {
             for (let i = 0; i + 1 < n; i += 31) {
               const j = Math.min(n, i + 32);
               segs.push({ p: c.p.subarray(3 * i, 3 * j), d: c.d.subarray(3 * i, 3 * j) });
-              segCols.push(cmap((hOf(c.p, (i + j) >> 1, L) - rng[0]) / span));
+              segCols.push(ptCol(cm, rng, c.p, Math.min(n - 1, (i + j) >> 1), L, E, D));
             }
-          } else { segs.push(c); segCols.push(rng && lay.colorBy === 'rho' ? cmap((rhoOf(c.p, n >> 1, E, D) - rng[0]) / span) : pcol); }
+          } else { segs.push(c); segCols.push(whole ? ptCol(cm, rng, c.p, n >> 1, L, E, D) : pcol); }
           }
         }
         sh.LL = { key: lk, segs, segCols };
@@ -844,9 +907,9 @@ function buildDL() {
       // 二自由度: 每个 h 层是一条 (或几条) 平行光曲线经锥映射 → 按层着色的线 (数据与配色不变就复用同一组对象)
       const lk = [lay.colorBy, rng ? rng.join(',') : '', P.lver || 0, P.fver || 0, pcol, busy.dense ? 1 : 0].join('|');
       if (!P.layerLines || P.layerLines.key !== lk) {
-        const D = baseline(), span = rng ? Math.max(1e-9, rng[1] - rng[0]) : 1;
-        const colOf = (h, cp) => rng && lay.colorBy === 'h' ? cmap((h - rng[0]) / span)
-          : rng && lay.colorBy === 'rho' ? cmap((rhoOf(cp, Math.floor(cp.length / 6), E, D) - rng[0]) / span) : pcol;
+        const D = baseline();
+        // 光锥层线: 整条一个颜色 (按 h: 这一层的 h; 其余带范围的着色: 取线中点)
+        const colOf = (h, cp) => rng && RANGE_MODES.includes(lay.colorBy) ? ptCol(lay.colorBy, rng, cp, Math.floor(cp.length / 6), L, E, D, h) : pcol;
         const segs = [], segCols = [], fSegs = [], fCols = [], fAl = [];
         for (const l of baseLayers(P)) for (const c of l.curves) { segs.push(c); segCols.push(colOf(l.h, c.p || c)); }
         for (const F of P.fill || []) for (const c of F.kept) { fSegs.push(c); fCols.push(colOf(F.h, c.p)); fAl.push(c.a); }
@@ -854,7 +917,7 @@ function buildDL() {
       }
       const LL = P.layerLines, wl = P.dense.length ? 1 : 1.3;
       if (LL.segs.length) dl.lines.push({ segs: LL.segs, segCols: LL.segCols, col: pcol, width: wl, alpha: 0.85, body: true });
-      if (LL.fSegs.length) dl.lines.push({ segs: LL.fSegs, segCols: LL.fCols, vAlpha: LL.fAl, col: pcol, width: wl, alpha: 0.85, only3d: true });
+      if (LL.fSegs.length) dl.lines.push({ segs: LL.fSegs, segCols: LL.fCols, vAlpha: LL.fAl, col: pcol, width: wl, alpha: 0.85, only3d: true, body: true });
     }
     if (lay.pts) {
       const cl = pathCloud(P);
@@ -912,6 +975,7 @@ function buildDL() {
 // ============================================================ 视图
 const sky = new SkyView($('cvSky'), $('glSky'));
 const v3 = new Scene3D($('host3d'));
+applySurfAlpha();
 let baseKey = '';
 function refresh() {
   rafRefresh = 0;
@@ -962,10 +1026,22 @@ function scheduleRefresh() {
 function renderColorbar(rng) {
   const cb = $('colorbar');
   const mode = S.lay.colorBy;
-  if (!rng || !(S.lay.pts || S.lay.surf) || (mode !== 'h' && mode !== 'rho')) { cb.hidden = true; return; }
+  if (!rng || !(S.lay.pts || S.lay.surf) || !RANGE_MODES.includes(mode)) { cb.hidden = true; return; }
   cb.hidden = false;
-  const cv = $('cvBar'), g = cv.getContext('2d');
-  for (let x = 0; x < cv.width; x++) { const c = cmap(x / (cv.width - 1)); g.fillStyle = `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`; g.fillRect(x, 0, 1, cv.height); }
+  const cv = $('cvBar'), g = cv.getContext('2d'), W = cv.width, H = cv.height;
+  if (OBS_MODES.includes(mode)) {
+    // 横向 = 读数 (线性); 'obs' 时纵向 = 明暗 (上 = 与眼等高, 下 = 最高处)
+    const fm = v => (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + ' m';
+    for (let x = 0; x < W; x++) for (let y = 0; y < (mode === 'obs' ? H : 1); y++) {
+      const u = x / (W - 1), w = mode === 'obs' ? y / (H - 1) : 0;
+      const c = mode === 'height' ? obsColor('height', [0, 1], 0, 0, u) : obsColor('obs', [0, 1, 1], u, 0, 0).map(v => v * (1 - HEIGHT_DARK * w));
+      g.fillStyle = `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`; g.fillRect(x, y, 1, mode === 'obs' ? 1 : H);
+    }
+    $('cbLab').textContent = mode === 'obs' ? t('cb.obs', { h: fm(rng[2]) }) : t('cb.' + mode);
+    $('cbMin').textContent = fm(rng[0]); $('cbMax').textContent = fm(rng[1]);
+    return;
+  }
+  for (let x = 0; x < W; x++) { const c = cmap(x / (W - 1)); g.fillStyle = `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`; g.fillRect(x, 0, 1, H); }
   $('cbLab').textContent = mode === 'h' ? t('cb.h') : t('cb.rho');
   const f = v => (mode === 'h' ? v.toFixed(1) + '°' : v.toFixed(2));
   $('cbMin').textContent = f(rng[0]); $('cbMax').textContent = f(rng[1]);
@@ -1016,7 +1092,7 @@ function renderResults() {
     } else if (P.dof === 2) rows.push([t('res.layers'), t('res.layersLine', {
       n: P.layers.filter(l => l && l.curves.length).length + P.dense.filter(l => l.curves.length).length,
       c: P.layers.reduce((s, l) => s + (l ? l.curves.length : 0), 0) + P.dense.reduce((s, l) => s + l.curves.length, 0) })]);
-    rows.push([t('res.points'), fmtN(np)]);
+    if (np > 0) rows.push([t('res.points'), fmtN(np)]);          // 光锥采样点只在打开那个图层 (或退回光锥层) 时才有
     if (P.bdry) rows.push([t('res.bdry'), `${P.bdry.entry.length} / ${P.bdry.mirror.length} / ${P.bdry.tir.length}` + `<span class="lcount"> ${t('res.bdryKinds1')}</span>`]);
     if (P.edges) rows.push([t('res.bdry'), `${P.edges.entry.length} / ${P.edges.tir.length} / ${P.edges.seam.length} / ${P.edges.turn.length} / ${P.edges.cusp.length}` + `<span class="lcount"> ${t('res.bdryKinds2')}</span>`]);
     if (P.edges && P.edges.surf && P.edges.surf !== S.surf2) rows.push([t('res.surf'), t('res.surfFallback')]);
@@ -1031,7 +1107,11 @@ function renderResults() {
     html += '</dl>';
     if (o && o.note) html += `<div class="rnote">${esc(engineNote(o.note))}</div>`;
     if (sh && sh.note) html += `<div class="rnote">${esc(sh.note)}</div>`;
-    if (!P.left && np === 0 && !(P.mesh && P.mesh.nTri) && !(P.bdry && nPts(P.bdry.entry) + nPts(P.bdry.tir) > 0)) html += `<div class="rnote">${t('res.nothing')}</div>`;
+    // "没有晕" 的说明: 这条光路确实什么都没算出来才写. 二自由度的晕面在球壳法的网格里 (P.shell; 没成时退回光锥层 → np),
+    //   还在算的时候不写 (以前只看采样点与一自由度网格, 二自由度的光路即使画出了晕面也被说成 "没有晕")
+    const has2 = P.dof === 2 && ((P.shell && P.shell.ok && P.shell.nTri > 0) || (P.mesh2 && P.mesh2.nTri > 0));
+    const wait2 = P.dof === 2 && (busy.mesh2 || busy.lay2 > 0 || !P.shell);
+    if (!P.left && !wait2 && !has2 && np === 0 && !(P.mesh && P.mesh.nTri) && !(P.bdry && nPts(P.bdry.entry) + nPts(P.bdry.tir) > 0)) html += `<div class="rnote">${t('res.nothing')}</div>`;
     html += '</div>';
   });
   for (const e of errs) html += `<div class="rnote err">${esc(e.split('\n')[0])}</div>`;
@@ -1101,8 +1181,9 @@ function renderLayers() {
       html += `<label class="lrow${ly.sub ? ' lsub' : ''}" data-ly="${ly.id}"><input type="checkbox" data-lay="${ly.id}">`
         + `<i class="lsw ${swCls}" style="${style}"></i><span class="lname">${t('lay.' + ly.id)}</span><span class="lcount" data-cnt="${ly.id}"></span>`
         + (ly.term ? `<button class="qmark" data-term="${ly.term}" aria-label="?">?</button>` : '') + '</label>';
-      if (ly.colorMode) html += `<div class="color-mode"><span class="lcount">${t('lay.colorBy')}</span><select id="selColor">`
-        + ['h', 'rho', 'mono', 'path'].map(m => `<option value="${m}">${t('color.' + m)}</option>`).join('') + '</select></div>';
+      if (ly.colorMode) html += `<div class="color-mode" title="${esc(t('color.tip'))}"><span class="lcount">${t('lay.colorBy')}</span><select id="selColor">`
+        + ['obs', 'dist', 'height', 'h', 'rho', 'mono', 'path'].map(m => `<option value="${m}">${t('color.' + m)}</option>`).join('') + '</select></div>'
+        + `<div class="color-mode" title="${esc(t('lay.surfATip'))}"><span class="lcount">${t('lay.surfA')}</span><input type="range" id="slSurfA" min="5" max="100" step="1"><span class="lcount" id="surfAVal"></span></div>`;
       if (ly.colorMode && dof === 2) html += `<div class="color-mode"><span class="lcount">${t('lay.style2')}</span><select id="selStyle2">`
         + ['lines', 'mesh', 'both'].map(m => `<option value="${m}">${t('style2.' + m)}</option>`).join('') + '</select></div>';
     }
@@ -1116,6 +1197,7 @@ function renderLayers() {
       refresh(); setStatus();
     });
     $('selColor').addEventListener('change', e => { S.lay.colorBy = e.target.value; save(); refresh(); });
+    $('slSurfA').addEventListener('input', e => { S.lay.surfA = clamp(+e.target.value, 5, 100); $('surfAVal').textContent = S.lay.surfA + '%'; save(); applySurfAlpha(); });
     if ($('selStyle2')) $('selStyle2').addEventListener('change', e => { S.lay.style2 = e.target.value; save(); runMesh2(R); refresh(); setStatus(); });
     bindTerms(box);
   }
@@ -1130,7 +1212,13 @@ function renderLayers() {
     const c = box.querySelector(`[data-cnt="${ly.id}"]`); if (c) c.textContent = layerCount(ly.id);
   }
   $('selColor').value = S.lay.colorBy;
+  $('slSurfA').value = S.lay.surfA; $('surfAVal').textContent = S.lay.surfA + '%';
   if ($('selStyle2')) $('selStyle2').value = S.lay.style2;
+}
+// 晕面的不透明度: 三维里就是这个值 (不到 100% 时三角形按离相机远近排序后混合); 天空里乘在原来的淡色 (0.62) 上
+function applySurfAlpha() {
+  const a = clamp((S.lay.surfA ?? 100) / 100, 0.05, 1);
+  v3.setSurfAlpha(a); sky.setSurfAlpha(a);
 }
 
 // ============================================================ 左栏控件
@@ -1154,7 +1242,7 @@ const distToSl = d => Math.round(1000 * Math.log(d) / Math.log(300));
 const slToDist = v => { const d = Math.exp(v / 1000 * Math.log(300)); return d < 20 ? Math.round(d * 2) / 2 : Math.round(d); };
 const syncers = [];
 syncers.push(bindPair($('slElev'), $('inElev'), () => S.elev, v => { S.elev = v; }));
-syncers.push(bindPair($('slDist'), $('inDist'), () => S.dist, v => { S.dist = clamp(v, 1, 300); }, { toSl: distToSl, fromSl: slToDist }));
+syncers.push(bindPair($('slDist'), $('inDist'), () => S.dist, v => { S.dist = clamp(v, 1, 300); renderMoreTags(); }, { toSl: distToSl, fromSl: slToDist }));
 syncers.push(bindPair($('slEye'), $('inEye'), () => S.eye, v => { S.eye = Math.round(v * 100) / 100; }));
 syncers.push(bindPair($('slZeta'), $('inZeta'), () => (S.mode === 'column' ? S.colZeta : S.zeta), v => { if (S.mode === 'column') S.colZeta = v; else S.zeta = v; }));
 syncers.push(bindPair($('slTheta'), $('inTheta'), () => (S.mode === 'lowitz' ? S.lowTheta : S.theta), v => { if (S.mode === 'lowitz') S.lowTheta = v; else S.theta = v; }));
@@ -1264,8 +1352,9 @@ function renderMiller() {
 }
 function renderMoreTags() {
   const tags = [];
+  if (S.dist !== DEFAULTS.dist) tags.push(`D ${S.dist} m`);
   if (S.q) tags.push(t(S.q === 1 ? 'more.qMid' : 'more.qHigh'));
-  if (S.maxDist !== 80) tags.push(`${S.maxDist} m`);
+  if (S.maxDist !== 80) tags.push(`${t('more.maxDist')} ${S.maxDist} m`);
   if (S.n !== 1.31) tags.push(`n ${S.n}`);
   $('moreTags').innerHTML = tags.map(x => `<span>${esc(x)}</span>`).join('');
 }
@@ -1276,7 +1365,8 @@ function renderPresets() {
   for (const b of $('presetsPop').querySelectorAll('.preset')) b.addEventListener('click', () => applyPreset(PRESETS.find(p => p.id === b.dataset.id)));
 }
 function applyPreset(p) {
-  S.paths = p.path; S.mode = p.mode; S.elev = p.elev; S.dist = p.dist;
+  tourEv.preset++;
+  S.paths = p.path; S.mode = p.mode; S.elev = p.elev;          // 灯距不随预设变 (它只是比例尺, 在「更多选项」里)
   if (p.mode === 'column') S.colZeta = -90;
   if (p.mode === 'lowitz') S.lowTheta = 0;
   S.sky.az = p.sky[0]; S.sky.el = p.sky[1]; S.sky.fov = p.sky[2];
@@ -1351,7 +1441,7 @@ for (const b of document.querySelectorAll('[data-look]')) b.addEventListener('cl
   else { S.sky.az = 0; S.sky.el = 90; }
   sky.setView(S.sky); save();
 });
-sky.onView = V => { Object.assign(S.sky, { az: V.az, el: V.el, fov: V.fov }); $('inFov').value = Math.round(V.fov); save(); };
+sky.onView = V => { Object.assign(S.sky, { az: V.az, el: V.el, fov: V.fov }); $('inFov').value = Math.round(V.fov); save(); tourEv.sky++; };
 sky.onHover = h => {
   $('readout').innerHTML = h ? `${t('ro.az')} <b>${h.az.toFixed(1)}°</b>  ${t('ro.el')} <b>${h.el.toFixed(1)}°</b><br>${t('ro.fromLamp')} <b>${h.ang.toFixed(2)}°</b>` : '';
 };
@@ -1609,17 +1699,84 @@ $('btnCsv').addEventListener('click', () => {
   download(`divergent_${fileTag()}_${stamp()}.csv`, new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
 });
 
+// ============================================================ 新手引导 (教程; 流程与步骤在 tour.js)
+// 「动手试试」做到了没有, 有几件事要靠事件计数: 转过三维视图 / 转过天空 (sky.onView) / 选过预设 (applyPreset) / 碰过晶体
+const tourEv = { orbit: 0, sky: 0, preset: 0, crystal: 0 };
+{
+  let cam0 = null;                     // 一次拖动 / 滚轮开始时相机在哪: 结束时确实动了才算
+  v3.controls.addEventListener('start', () => { cam0 = v3.camera.position.clone(); });
+  v3.controls.addEventListener('end', () => { if (cam0 && cam0.distanceTo(v3.camera.position) > 1e-3 * (1 + cam0.length())) tourEv.orbit++; cam0 = null; });
+}
+$('cvCrystal').addEventListener('pointerdown', () => { tourEv.crystal++; });
+const isNarrow = () => matchMedia('(max-width: 900px)').matches;
+
+// 把一份状态整个换上去, 并让所有控件、视图跟上 (引导开始时换成示例场景, 结束时换回原来的布局 / 设置). 语言不动.
+function setState(next) {
+  for (const k of Object.keys(DEFAULTS)) {
+    if (k === 'lang' || k === 'ver' || next[k] === undefined) continue;
+    S[k] = next[k] && typeof next[k] === 'object' ? structuredClone(next[k]) : next[k];
+  }
+  $('inPath').value = S.paths;
+  for (const [id, v] of [['inMaxD', S.maxDist], ['inN', S.n], ['inApexUp', S.apexUp], ['inApexLo', S.apexLo]]) { $(id).value = v; $(id).classList.remove('invalid'); }
+  renderSeg('qSeg', String(S.q), 'q'); renderSeg('crySeg', S.pyr ? '1' : '0', 'cry');
+  cry.setShape(S.pyr, S.apexUp, S.apexLo);
+  if ($('crystalDet').open !== !!S.crystalOpen) $('crystalDet').open = !!S.crystalOpen;
+  $('selSurf').value = S.surf2;
+  syncers.forEach(f => f());
+  renderMiller(); renderMoreTags();
+  sky.setView(S.sky); syncSkyUI();
+  applySurfAlpha(); applyBg();
+  renderView(); renderPanel();
+  onPathChanged();                     // 光路链、晶体预览; 再经 changed(): 存档、示意图、取向控件、球壳 κ / r、重算与重画
+}
+
+// 让引导要讲的那块界面看得见: 开右栏并翻到那一页 / 换到那个视图 (不并排时) / 窄屏切页签 / 展开或收起「更多选项」「晶体点选」
+function tourShow(o) {
+  const narrow = isNarrow();
+  if (o.rt && (!S.panel || S.rt !== o.rt)) { S.panel = true; S.rt = o.rt; save(); renderPanel(); }
+  if (o.view && (narrow || (effView() !== 'split' && effView() !== o.view))) {
+    if (narrow || S.view !== 'split') S.view = o.view;
+    S.single = o.view; save(); renderView();
+  }
+  if (narrow) {
+    const tab = o.tab || (o.rt ? 'read' : o.setup ? 'setup' : o.view ? 'stage' : '');
+    if (tab && $('app').dataset.tab !== tab) { $('app').dataset.tab = tab; renderView(); renderTabs(); }
+  }
+  if (o.more !== undefined && $('more').open !== o.more) $('more').open = o.more;
+  if (o.crystal !== undefined && $('crystalDet').open !== o.crystal) $('crystalDet').open = o.crystal;
+  togglePresets(false); toggleMenu(false);
+}
+
+const tour = createTour({
+  S, ev: tourEv,
+  faces: () => codes().map(faceStr),
+  narrow: isNarrow,
+  show: tourShow,
+  layout: () => ({ tab: $('app').dataset.tab, more: $('more').open }),
+  get: () => structuredClone(S),
+  set: setState,
+  defaults: () => structuredClone(DEFAULTS),
+  // 引导用的例子: 默认设置 + 板晶 3-5 (路灯幻日). 布局先不动 (各步自己会打开要用的那一栏); 底图对比先关掉
+  tourScene: () => ({ ...structuredClone(DEFAULTS), paths: '3-5', mode: 'plate', elev: 10, sky: { az: 0, el: 10, fov: 160, lens: 2 },
+                      bg: { ...S.bg, show: false, edit: false }, panel: S.panel, rt: S.rt, view: S.view, single: S.single }),
+  pretourKey: PRETOUR,
+});
+$('btnTour').addEventListener('click', () => tour.start());
+
 // ============================================================ 语言 / 窄屏页签 / 启动
-function applyLang(code) {
-  S.lang = setLang(code); save();
+// chosen: 访客自己点的语言开关 → 记进存档; 启动时按默认 (英文) 定的不记
+function applyLang(code, chosen) {
+  const lang = setLang(code);
+  if (chosen) { S.lang = lang; save(); }
   applyI18n();
-  renderSeg('langSeg', S.lang, 'lang');
+  tour.relang();
+  renderSeg('langSeg', lang, 'lang');
   fillLens(); fillSurf(); renderPresets(); renderModeUI(); renderMiller(); renderMoreTags(); renderChain(); drawSceneFig(); renderBg();
   layersBuilt = ''; baseKey = '';
   RO = null;                                   // 焦散诊断文字随语言
   schedule(true);
 }
-for (const b of $('langSeg').querySelectorAll('button')) b.addEventListener('click', () => applyLang(b.dataset.lang));
+for (const b of $('langSeg').querySelectorAll('button')) b.addEventListener('click', () => applyLang(b.dataset.lang, true));
 // 窄屏页签: 设置 | 3D | 天空 | 显示 (视图切换并进页签)
 function renderTabs() {
   const tab = $('app').dataset.tab, ev = effView();
@@ -1651,5 +1808,8 @@ syncSkyUI();
 applyBg();
 bgDB.get().then(r => { if (r && r.blob) loadBg(r.blob, r.name, false); });
 
+// 第一次来 (没看过引导) 自动开始; 地址带 #tour 总是开始, 带 #notour 不自动开始 (截图 / 嵌入用)
+if (/[#&]tour\b/.test(location.hash) || (!tourSeen() && !/[#&]notour\b/.test(location.hash))) setTimeout(() => tour.start(), 600);
+
 // 调试/自动化截图用 (控制台可用): 视图对象与状态
-window.__dlh = { v3, sky, S, refresh, pool, get R() { return R; } };
+window.__dlh = { v3, sky, S, refresh, pool, tour, get R() { return R; } };
