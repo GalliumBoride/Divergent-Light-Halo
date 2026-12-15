@@ -11,6 +11,7 @@
 //   rims2           二自由度焦散面的外缘 (焦散∩有效区边, 沿 h 精确延拓); 选的不是焦散面时返回 null
 //   cone1 / cone2   锥切片 (一自由度闭式 / 二自由度单层)
 //   shell1 / shell2 发散度球壳 (DivShell 闭式)
+//   sky             天空轮廓 (engine/skyline.js): 与灯无关的线只追一次 (按光路 + 取向族缓存在这个 Worker 里), 换灯只平移
 
 import { setApex, baseNormalFromCompact, baseNormalTable, lpFaceFromCompact } from './engine/crystal.js';
 import { LP, setIndex } from './engine/lp.js';
@@ -25,6 +26,7 @@ import { trimFill } from './app/spacing.js';
 import { stitchLayers2 } from './engine/stitch2.js';
 import { skyStepOf } from './engine/mesh2s.js';
 import { meshShellSurface } from './engine/shellmesh.js';
+import { chainOf, surfOfName, makeCreaseJudge, filterFolds, makeOutline } from './engine/skyline.js';
 
 function transferOf(obj, list = []) {
   if (obj && typeof obj === 'object') {
@@ -61,6 +63,18 @@ function obsPack(fold, seams, asym, note) {
   return { ridge, ridgeInf, seam, asym: asym || [], note: note || '' };
 }
 
+// 折叠线只留真折痕 (闭式判据, engine/skyline.js): 网格按取样点上的弦夹角认折点 (它需要在尖上放顶点), 很窄的圈、很尖的 V、
+//   两条边界线并在一起的边也会触发 —— 这些不是晕面的棱, 不该画成尖点脊线. 逐点算平行光里沿这张面的晕点速度 μ: 真折痕 μ = 0
+//   (算出来 < 1e-9), 其余 1e-3 … 1. 判据面认不出 (降自由度的并集 / 单个面的光路) 就原样返回
+function creaseOnly(special, a, dof, surfName, L, E) {
+  if (!special || !special.some(f => f.kind === 'fold')) return special;
+  try {
+    const Kc = chainOf(a.fp, dof, !!a.lowitz, a.zeta, a.theta);
+    const sf = dof === 1 ? { kind: 'dof1' } : surfOfName(surfName, Kc.nF);
+    return sf ? filterFolds(special, makeCreaseJudge(Kc, sf), L, E) : special;
+  } catch (e) { return special; }
+}
+
 const shift = (segs, eyeH) => { for (const sg of segs) for (const p of sg.p) p[2] += eyeH; };
 
 // χ 在整个有效域上只剩舍入噪声 (Fibonacci 球面 4000 点, 有效点 |χ| 全 < 1e-12) ⟹ 退化
@@ -77,7 +91,29 @@ function chiDegenerate(c) {
   return n > 20 && mx < 1e-12;
 }
 
+// 天空轮廓的缓存: 光路 + 取向族 + 折射率 + 顶角 → 追好的线 (与灯无关)
+const _skyCache = new Map();
+
 const RUN = {
+  // 天空轮廓: 晕在天球上占的区域的边界线. 返回 lines: [{ cls, p, d }] (cls: 一自由度 F 折叠线 / M 末端点轨迹 / P 灯当太阳的平行光弧;
+  //   二自由度 A 降秩线 / B 边界面的折叠 / C 两个条件同时取等 / D 灯当太阳的平行光晕的线; T 截断边), 三维位置 p 与视方向 d
+  sky: a => {
+    const dof = a.dof === 2 ? 2 : 1, t0 = Date.now();
+    if (!a.fp || a.fp.length < 2) return { lines: [], ms: 0, note: 'single' };
+    if (dof === 2 && rank1Fences(a.fp.map(lpFaceFromCompact), !!a.lowitz, a.zeta, a.theta)) return { lines: [], ms: 0, note: 'rank1' };
+    const key = [a.fp.join('-'), dof, +!!a.lowitz, dof === 2 && a.lowitz ? 0 : a.zeta, dof === 2 && !a.lowitz ? 0 : a.theta, a.n, a.apexUp, a.apexLo].join('|');
+    let O = _skyCache.get(key), fresh = false;
+    if (!O) { O = makeOutline(chainOf(a.fp, dof, !!a.lowitz, a.zeta, a.theta), dof); if (_skyCache.size >= 6) _skyCache.clear(); _skyCache.set(key, O); fresh = true; }
+    const er = a.el * Math.PI / 180, dx = a.dist * Math.cos(er), dz = a.dist * Math.sin(er) - a.eye, D = Math.hypot(dx, dz);
+    const ls = O.lamp(Math.atan2(dz, dx), a.maxD / D);
+    const lines = ls.map(l => {
+      const n = l.rho.length, p = new Float32Array(3 * n);
+      for (let i = 0; i < n; i++) { const r = D * l.rho[i]; p[3 * i] = r * l.dir[3 * i]; p[3 * i + 1] = r * l.dir[3 * i + 1]; p[3 * i + 2] = a.eye + r * l.dir[3 * i + 2]; }
+      return { cls: l.cls, p, d: l.dir };
+    });
+    return { lines, ms: Date.now() - t0, fresh, note: O.degenerate ? 'rank1' : O.timedOut ? 'timeout' : '' };
+  },
+
   coneH: a => lightConeH(a.fp, a.el, a.dist, a.eye, a.n, a.nH, a.nA, a.maxD, a.zeta, a.theta, a.from, a.to),
   coneS: a => lightConeSwap(a.fp, a.el, a.dist, a.eye, a.n, a.nA, a.nPsi, a.maxD, a.zeta, a.theta, a.from, a.to),
   mesh1: a => surfaceMesh1(a.fp, a.el, a.dist, a.eye, a.n, a.maxD, a.zeta, a.theta, { budget: a.budget }),
@@ -101,6 +137,7 @@ const RUN = {
     try { m = meshShellSurface(compute, L, E, { maxD: a.maxD, lines, skyStep: sky, budget: a.budget, rMin: a.rMin, rMax: a.rMax, rows: a.rows, cancelled: () => Date.now() - t0 > limit }); }
     catch (e) { return { ok: false, why: String(e && e.message || e) }; }
     if (!(m.nTri > 0) && !m.special.length) return { ok: false, why: 'empty' };
+    m.special = creaseOnly(m.special, a, 1, null, L, E);
     return { ok: true, pos: m.pos, dir: m.dir, h: m.h, nrm: m.nrm, nTri: m.nTri, lines: m.lines, special: m.special, rows: m.stat.rows, loose: m.stat.looseDeg, skipped: m.stat.skipped, open: m.stat.openDeg, filled: m.stat.holesFilled, ms: Date.now() - t0 };
   },
 
@@ -245,6 +282,7 @@ const RUN = {
     try { m = meshShellSurface(compute, a.L, a.E, { maxD: a.maxD, lines: a.lines || [], skyStep: sky, budget: a.budget, rMin: a.rMin, rMax: a.rMax, rows: a.rows, union: allF, cancelled: () => Date.now() - t0 > limit }); }
     catch (e) { return { ok: false, why: String(e && e.message || e) }; }
     if (!(m.nTri > 0) && !m.special.length) return { ok: false, why: 'empty' };
+    if (!allF) m.special = creaseOnly(m.special, a, 2, sf === null ? 'caustic' : sf, a.L, a.E);
     return { ok: true, pos: m.pos, dir: m.dir, h: m.h, nrm: m.nrm, nTri: m.nTri, lines: m.lines, special: m.special, rows: m.stat.rows, loose: m.stat.looseDeg, skipped: m.stat.skipped, open: m.stat.openDeg, filled: m.stat.holesFilled, ms: Date.now() - t0 };
   },
 

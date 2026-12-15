@@ -84,6 +84,7 @@ export default {
   'lay.surfATip': ['晕面的不透明度: 调低后能看到被它挡住的线和后面的几层', 'Opacity of the halo surface: lower it to see the lines and sheets behind'],
   'lay.bEntry': ['入射掠射', 'Entry grazing'], 'lay.bMirror': ['镜面掠射', 'Mirror grazing'], 'lay.bTir': ['出射临界', 'Exit critical'],
   'lay.bSeam': ['接缝', 'Seam'], 'lay.bTurn': ['转折缝', 'Turn seam'], 'lay.bCusp': ['尖点脊线', 'Cusp ridge'], 'lay.bRim': ['晕面外缘', 'Surface rim'],
+  'lay.sky': ['天空轮廓', 'Sky outline'],
   'lay.caustic': ['发散焦散 (观测者)', 'Divergent caustic (observer)'], 'lay.cSeam': ['边界的天空像', 'Sky images of boundaries'],
   'lay.cAsym': ['渐近圆', 'Asymptotic circles'],
   'lay.parArc': ['平行光弧 (把灯当太阳)', 'Parallel-light arc (lamp as sun)'], 'lay.ref22': ['22° 参考圈', '22° reference circle'],
@@ -128,7 +129,7 @@ export default {
 
   'st.err': ['出错: {e}', 'Error: {e}'], 'st.noPath': ['没有光路', 'no path'],
   'st.main': ['计算晕面 {d}/{n}', 'computing surface {d}/{n}'], 'st.dense': ['加密 h 层 {d}/{n}', 'densifying h layers {d}/{n}'], 'st.fill': ['补线 {d}/{n}', 'filling sparse gaps {d}/{n}'], 'st.mesh2': ['球壳法建晕面 {d}/{n}', 'building the surface from shells {d}/{n}'], 'st.lay2': ['球壳法没成, 改用光锥层', 'shell method failed, using light-cone layers'],
-  'st.obs': ['计算焦散…', 'computing caustic…'], 'st.shell': ['计算球壳…', 'computing shell…'], 'st.cone': ['计算锥切片…', 'computing cone slice…'],
+  'st.obs': ['计算焦散…', 'computing caustic…'], 'st.sky': ['计算天空轮廓…', 'computing sky outline…'], 'st.shell': ['计算球壳…', 'computing shell…'], 'st.cone': ['计算锥切片…', 'computing cone slice…'],
   'st.done': ['完成 · {ms} ms', 'done · {ms} ms'],
   'gl.title': ['术语', 'Glossary'],
 

@@ -3,7 +3,7 @@ import { shellChunks, mergeShell } from './shellparts.js';
 // 计算全在 Worker 里, 与原窗体逐点一致 (见 tools/): 一自由度 = 光锥 h 扫 + ψ 扫 + 边界引擎 v4;
 // 二自由度 = 光点法焦散 × 光锥映射 + 末端点 h-延拓; 另有观测者焦散 (ObsCaustic) 与发散度球壳 (DivShell).
 
-import { Pool } from './pool.js';
+import { Pool, Solo } from './pool.js';
 import { SkyView, LENS_COUNT, fovMax } from './sky.js';
 import { Scene3D } from './scene3d.js';
 import { CrystalPreview } from './crystal.js';
@@ -26,7 +26,7 @@ const C = {
   seam: [44, 160, 44], turn: [140, 86, 75], cusp: [227, 0, 227], caustic: [255, 127, 14],
   cSeam: [107, 142, 35], asym: [110, 110, 110], parArc: [184, 134, 11], ref: [120, 120, 120],
   cone: [214, 39, 40], shell: [0, 128, 96], shellC: [230, 120, 0], blueEdge: [23, 160, 190],
-  end: [20, 20, 20], fold: [255, 127, 14], cuspM: [227, 0, 227], rim: [70, 70, 70],
+  end: [20, 20, 20], fold: [255, 127, 14], cuspM: [227, 0, 227], rim: [70, 70, 70], sky: [48, 40, 120],
 };
 const PATHCOL = [[214, 39, 40], [31, 119, 180], [44, 160, 44], [148, 103, 189], [255, 127, 14], [140, 86, 75], [23, 190, 207], [188, 189, 34]];
 const VIRIDIS = [[68, 1, 84], [72, 40, 120], [62, 74, 137], [49, 104, 142], [38, 130, 142], [31, 158, 137], [53, 183, 121], [109, 205, 89], [180, 222, 44], [253, 231, 37]];
@@ -64,7 +64,7 @@ const DEFAULTS = {
   paths: '3-5', mode: 'parry', zeta: -90, theta: 0, colZeta: -90, lowTheta: 0, surf2: 'caustic',
   n: 1.31, apexUp: 56, apexLo: 56, q: 0, maxDist: 80, pyr: false,
   lay: { surf: true, pts: false, colorBy: 'obs', surfA: 100, style2: 'lines', bEntry: true, bMirror: true, bTir: true, bSeam: true, bTurn: true, bCusp: true, bRim: true,
-         caustic: false, cSeam: false, cAsym: true, parArc: true, ref22: false, foci: true, ground: true, mirror: true },
+         caustic: false, sky: true, cSeam: false, cAsym: true, parArc: true, ref22: false, foci: true, ground: true, mirror: true },
   cone: { on: false, h: 22, alpha: 30 },
   shell: { on: false, kappa: -0.301, r: 7.5, master: 'kappa', sphere: true, alpha: 12 },
   bg: { show: true, edit: false, scale: 1, ox: 0, oy: 0, rot: 0, haloT: 0 },
@@ -128,6 +128,7 @@ const SURF_IDS = ['caustic', 'entry', 'exit', 'deg1', 'blue1', 'deg2', 'blue2'];
 // ============================================================ 计算
 const NW = clamp((navigator.hardwareConcurrency || 4) - 1, 2, 12);
 const pool = new Pool(WORKER_SRC, NW);
+const skyPool = new Solo(pool.url);          // 天空轮廓: 线的缓存在 Worker 里, 用一个常驻的
 const common = () => ({ n: S.n, apexUp: S.apexUp, apexLo: S.apexLo, lang: getLang() });
 function ranges(n, k) {
   const out = [], step = Math.max(1, Math.ceil(n / k));
@@ -137,9 +138,10 @@ function ranges(n, k) {
 
 let R = null;            // 主结果 { key, paths: [ … ], t0, ms, done, total }
 let RO = null;           // 焦散 { key, paths: [ … ] }
+let RK = null;           // 天空轮廓 { key, paths: [ { lines: [{ cls, p, d }] } ] }
 let RC = null;           // 锥切片 { key, data, dof }
 let RS = null;           // 球壳 { key, paths: [ … ], ms }
-const busy = { main: false, dense: false, fill: false, mesh2: false, obs: false, cone: false, shell: false, lay2: 0, pts: false };
+const busy = { main: false, dense: false, fill: false, mesh2: false, obs: false, sky: false, cone: false, shell: false, lay2: 0, pts: false };
 const errs = [];
 
 function mainKey() {
@@ -549,6 +551,26 @@ function runObs() {
     .catch(err => { if (RO === myR) { busy.obs = false; errs.push(String(err.message || err)); refresh(); setStatus(); } });
 }
 
+// 天空轮廓 (engine/skyline.js): 与灯无关的线在 Worker 里追一次并缓存, 换灯只平移 —— 拖灯的仰角 / 距离 / 眼高时几十毫秒一次
+function runSky() {
+  if (!S.lay.sky) { skyPool.cancel(); busy.sky = false; return; }
+  const key = mainKey();
+  if (RK && RK.key === key) return;
+  const cs = codes(), o = orient();
+  const old = RK;
+  RK = { key, paths: cs.map((_, i) => (old && old.paths[i]) || null), t0: performance.now(), stale: true };
+  const myR = RK;
+  const tasks = cs.map(code => ({
+    kind: 'sky',
+    args: { ...common(), fp: parsePath(code), dof: o.dof, el: S.elev, dist: S.dist, eye: S.eye, maxD: S.maxDist, zeta: o.zeta, theta: o.theta, lowitz: !!o.lowitz },
+  }));
+  busy.sky = tasks.length > 0; setStatus();
+  let first = true;
+  skyPool.run(tasks, (i, d) => { if (RK === myR) { if (first) { first = false; RK.paths = RK.paths.map(() => null); RK.stale = false; } RK.paths[i] = d; scheduleRefresh(); } })
+    .then(r => { if (r !== null && RK === myR) { busy.sky = false; RK.ms = performance.now() - RK.t0; refresh(); setStatus(); } })
+    .catch(err => { if (RK === myR) { busy.sky = false; errs.push(String(err.message || err)); refresh(); setStatus(); } });
+}
+
 function runCone() {
   if (!S.cone.on) { pool.cancel('cone'); busy.cone = false; RC = null; return; }
   const key = coneKey();
@@ -616,8 +638,8 @@ let schedTimer = 0;
 function schedule(immediate) {
   clearTimeout(schedTimer);
   const go = () => {
-    if (!codes().length) { if (R) R.paths.forEach((_, i) => pool.cancel('lay2-' + i)); R = null; RO = null; RC = null; RS = null; for (const ch of ['main', 'dense', 'fill', 'mesh2', 'obs', 'cone', 'shell', 'pts']) pool.cancel(ch); busy.main = busy.dense = busy.fill = busy.mesh2 = busy.obs = busy.cone = busy.shell = busy.pts = false; busy.lay2 = 0; refresh(); setStatus(); return; }
-    runMain(); runPts(); runObs(); runCone(); runShell(); refresh(); setStatus();
+    if (!codes().length) { if (R) R.paths.forEach((_, i) => pool.cancel('lay2-' + i)); R = null; RO = null; RK = null; RC = null; RS = null; skyPool.cancel(); busy.sky = false; for (const ch of ['main', 'dense', 'fill', 'mesh2', 'obs', 'cone', 'shell', 'pts']) pool.cancel(ch); busy.main = busy.dense = busy.fill = busy.mesh2 = busy.obs = busy.cone = busy.shell = busy.pts = false; busy.lay2 = 0; refresh(); setStatus(); return; }
+    runMain(); runPts(); runObs(); runSky(); runCone(); runShell(); refresh(); setStatus();
   };
   if (immediate) go(); else schedTimer = setTimeout(go, 140);
 }
@@ -853,6 +875,10 @@ function buildDL() {
   const line = (segs, col, width, extra = {}) => { if (segs && segs.length) dl.lines.push({ segs, col, width, ...extra }); };
   const rng = colorRange(lay.colorBy);
   dl.colorRange = rng;
+  // 天空轮廓 (只在天球视角): 一自由度垫在下面 (它和入射 / 反射 / 出射边界线、折叠线重合, 那些线开着时让它们的颜色在上面);
+  //   二自由度压在层线上面 (层线只铺了晕的一部分, 轮廓才是整个晕的边)
+  const skyOn = RK && lay.sky, sky1 = skyOn && orient().dof === 1;
+  if (sky1) for (const o of RK.paths) if (o && o.lines.length) line(o.lines, C.sky, 2.2, { skyOnly: true });
   if (R) R.paths.forEach((P, ip) => {
     const pcol = lay.colorBy === 'path' ? PATHCOL[ip % PATHCOL.length] : C.pts;
     if (lay.surf && P.mesh && P.mesh.pos.length)
@@ -949,6 +975,7 @@ function buildDL() {
     if (lay.cSeam) line(o.seam, C.cSeam, 1.8);
     if (lay.cAsym) line(o.asym, C.asym, 1.2, { dash: [4, 4] });
   }
+  if (skyOn && !sky1) for (const o of RK.paths) if (o && o.lines.length) line(o.lines, C.sky, 2.2, { skyOnly: true });
   if (RC && RC.data && S.cone.on) {
     const d = RC.data;
     if (RC.dof === 1) { if (d.crystal) dl.marks.push({ pts: d.crystal, col: C.cone, kind: 'pt', size: 1.6 }); }
@@ -1050,7 +1077,7 @@ function renderColorbar(rng) {
 // ============================================================ 状态栏 / 面包屑 / 结果
 function setStatus() {
   const st = $('status'), tx = $('statusText');
-  const any = busy.main || busy.dense || busy.fill || busy.mesh2 || busy.obs || busy.cone || busy.shell || busy.lay2 > 0 || busy.pts;
+  const any = busy.main || busy.dense || busy.fill || busy.mesh2 || busy.obs || busy.sky || busy.cone || busy.shell || busy.lay2 > 0 || busy.pts;
   st.classList.toggle('busy', any);
   st.classList.toggle('err', errs.length > 0);
   $('prog3d').classList.toggle('on', any); $('progSky').classList.toggle('on', any);
@@ -1059,7 +1086,7 @@ function setStatus() {
   if (busy.main && R) { tx.textContent = t('st.main', { d: R.done, n: R.total }); return; }
   if ((busy.dense || busy.fill) && R) { tx.textContent = t(busy.dense ? 'st.dense' : 'st.fill', { d: R.dDone, n: R.dTotal }); return; }
   if (busy.mesh2 && R) { tx.textContent = t('st.mesh2', { d: R.m2Done || 0, n: R.m2Total || 0 }); return; }
-  if (any) { tx.textContent = t(busy.lay2 > 0 ? 'st.lay2' : busy.obs ? 'st.obs' : busy.shell ? 'st.shell' : 'st.cone'); return; }
+  if (any) { tx.textContent = t(busy.lay2 > 0 ? 'st.lay2' : busy.obs ? 'st.obs' : busy.sky ? 'st.sky' : busy.shell ? 'st.shell' : 'st.cone'); return; }
   if (R) tx.textContent = t('st.done', { ms: Math.round(R.ms) });
 }
 
@@ -1136,6 +1163,7 @@ const LAYERS = [
   { id: 'bCusp', col: C.cusp, term: 'bCusp', dof: 2 },
   { id: 'bRim', col: C.rim, term: 'bRim', dof: 2 },
   { g: 'lg.caustic' },
+  { id: 'sky', col: C.sky, term: 'sky' },
   { id: 'caustic', col: C.caustic, w: 3.2, term: 'caustic' },
   { id: 'cSeam', col: C.cSeam, term: 'cSeam', dof: 1, sub: 'caustic' },
   { id: 'cAsym', col: C.asym, dash: true, term: 'cAsym', dof: 1, sub: 'caustic' },
@@ -1158,13 +1186,14 @@ function layerCount(id) {
     if (P.edges) { if (id === 'bEntry') add(P.edges.entry); if (id === 'bTir') add(P.edges.tir); if (id === 'bSeam') add(P.edges.seam); if (id === 'bTurn') add(P.edges.turn); if (id === 'bCusp') add(P.edges.cusp); if (id === 'parArc') add(P.edges.parArc); }
   }
   if (RO && S.lay.caustic) for (const o of RO.paths) if (o) { if (id === 'caustic') { add(o.ridge); add(o.ridgeInf); } if (id === 'cSeam') add(o.seam); if (id === 'cAsym') add(o.asym); }
+  if (RK && S.lay.sky && id === 'sky') for (const o of RK.paths) if (o) add(o.lines);
   if (id === 'pts') { let k = 0; for (const P of R.paths) k += pathCloud(P).pts.length / 3; return fmtN(k); }
   if (id === 'surf') {
     let k = 0, c = 0;
     for (const P of R.paths) { if (P.mesh) k += P.mesh.nTri; if (P.mesh2 && S.lay.style2 !== 'lines') k += P.mesh2.nTri; for (const l of P.layers) if (l) c += l.curves.length; for (const l of P.dense) c += l.curves.length; }
     return k ? fmtN(k) + ' △' : c ? String(c) : '';
   }
-  if (['bEntry', 'bMirror', 'bTir', 'bSeam', 'bTurn', 'bCusp', 'bRim', 'caustic', 'cSeam', 'cAsym', 'parArc'].includes(id)) return String(n);
+  if (['bEntry', 'bMirror', 'bTir', 'bSeam', 'bTurn', 'bCusp', 'bRim', 'caustic', 'sky', 'cSeam', 'cAsym', 'parArc'].includes(id)) return String(n);
   return '';
 }
 let layersBuilt = '';
@@ -1192,6 +1221,7 @@ function renderLayers() {
       S.lay[cb.dataset.lay] = cb.checked; save();
       const id = cb.dataset.lay;
       if (id === 'caustic' || id === 'cSeam' || id === 'cAsym') runObs();
+      if (id === 'sky') runSky();
       if (id === 'pts') runPts();
       if (is2() && S.shell.on && ['caustic', 'bEntry', 'bTir', 'bSeam'].includes(id)) runShell();
       refresh(); setStatus();
@@ -1693,6 +1723,8 @@ $('btnCsv').addEventListener('click', () => {
     if (P.edges) { dumpSegs('entry', pc, P.edges.entry); dumpSegs('exit', pc, P.edges.tir); dumpSegs('seam', pc, P.edges.seam); dumpSegs('turn', pc, P.edges.turn); dumpSegs('cusp', pc, P.edges.cusp); }
     const ob = RO && S.lay.caustic ? RO.paths[ip] : null;
     if (ob) { dumpSegs('caustic', pc, ob.ridge); dumpSegs('caustic_unbounded', pc, ob.ridgeInf); dumpSegs('seam_image', pc, ob.seam); }
+    const sk = RK && S.lay.sky ? RK.paths[ip] : null;
+    if (sk) for (const cls of 'FMPABCDT') dumpSegs('sky_outline_' + cls, pc, sk.lines.filter(l => l.cls === cls));
     const sh = RS && S.shell.on ? RS.paths[ip] : null;
     if (sh) dumpSegs('shell', pc, sh.curves);
   });
@@ -1812,4 +1844,4 @@ bgDB.get().then(r => { if (r && r.blob) loadBg(r.blob, r.name, false); });
 if (/[#&]tour\b/.test(location.hash) || (!tourSeen() && !/[#&]notour\b/.test(location.hash))) setTimeout(() => tour.start(), 600);
 
 // 调试/自动化截图用 (控制台可用): 视图对象与状态
-window.__dlh = { v3, sky, S, refresh, pool, tour, get R() { return R; } };
+window.__dlh = { v3, sky, S, refresh, pool, tour, schedule, get R() { return R; }, get RK() { return RK; } };

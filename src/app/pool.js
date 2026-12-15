@@ -80,3 +80,48 @@ export class Pool {
     }).then(r => (gen === this.gen[ch] ? r : null));
   }
 }
+
+/**
+ * 单个常驻 Worker, 给 Worker 里带缓存的任务用 (天空轮廓: 与灯无关的线追一次存在 Worker 里, 换灯只平移).
+ * 不进池: 池里任务落在哪个 Worker 不定, 别的通道一取消还会把 Worker 整个终止重建, 缓存就没了.
+ * 新的一批来了: 在跑的那个任务不打断 (让它跑完, 结果作废), 旧的一批里还没发出去的丢弃.
+ */
+export class Solo {
+  constructor(url) { this.url = url; this.w = null; this.cur = null; this.batch = null; this.t0 = 0; }
+  _ensure() {
+    if (this.w) return;
+    this.w = new Worker(this.url);
+    this.w.onmessage = e => this._done(e.data);
+    this.w.onerror = e => { e.preventDefault(); this._done({ ok: false, error: e.message || 'Worker error' }); };
+  }
+  _done(m) {
+    const c = this.cur;
+    this.cur = null;
+    if (c && c.b === this.batch) {
+      const b = c.b;
+      if (!m.ok) { this.batch = null; b.reject(new Error(m.error)); }
+      else { b.results[c.i] = m.data; if (b.onEach) b.onEach(c.i, m.data); if (--b.left === 0) { this.batch = null; b.resolve(b.results); } }
+    }
+    this._pump();
+  }
+  _pump() {
+    const b = this.batch;
+    if (this.cur || !b || b.next >= b.tasks.length) return;
+    const i = b.next++;
+    this._ensure();
+    this.cur = { b, i }; this.t0 = Date.now();
+    this.w.postMessage({ kind: b.tasks[i].kind, args: b.tasks[i].args });
+  }
+  /** 作废当前这一批 (Promise 以 null 结束) */
+  cancel() { const b = this.batch; this.batch = null; if (b) b.resolve(null); }
+  /** tasks = [{ kind, args }] 依次跑; onEach(i, data); 返回 Promise (全部完成 → 结果数组; 被新的一批顶掉 → null) */
+  run(tasks, onEach) {
+    this.cancel();
+    if (this.cur && Date.now() - this.t0 > 20000) { this.w.terminate(); this.w = null; this.cur = null; }   // 卡死的保险
+    return new Promise((resolve, reject) => {
+      if (!tasks.length) { resolve([]); return; }
+      this.batch = { tasks, onEach, results: new Array(tasks.length), left: tasks.length, next: 0, resolve, reject };
+      this._pump();
+    });
+  }
+}
