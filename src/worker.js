@@ -110,7 +110,7 @@ const RUN = {
     let surf = 'all';
     if (dof === 2) { const sf = surfOfName(a.surf || 'caustic', a.fp.length); surf = !sf ? 'caustic' : sf.kind === 'J' ? 'caustic' : sf.off ? 'none' : sf.i; }      // 光路上没有这张面: 同引擎, 改用焦散
     const region = a.region && a.region.pieces ? { mode: a.region.mode, pieces: relPieces(a.region.pieces, a.eye, D) } : null;
-    const ls = O.lamp(Math.atan2(dz, dx), { rhoMax: a.maxD / D, surf, region, par: false });
+    const ls = O.lamp(Math.atan2(dz, dx), { tauMax: a.maxD / D, surf, region, par: false });     // 截断 = 离灯的距离 (同晕面网格)
     const lines = ls.map(l => {
       const n = l.rho.length, p = new Float32Array(3 * n);
       for (let i = 0; i < n; i++) { const r = D * l.rho[i]; p[3 * i] = r * l.dir[3 * i]; p[3 * i + 1] = r * l.dir[3 * i + 1]; p[3 * i + 2] = a.eye + r * l.dir[3 * i + 2]; }

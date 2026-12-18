@@ -267,8 +267,8 @@ export function filterFolds(special, judge, L, Ey, stat = {}, muTol = 1e-5) {
 //   一自由度 (v 固定):  F  折叠线 Φ(E_u) = 0;   M_i  平行光弧的末端点 (m_i = 0) 随 h 的轨迹;   P  h = Σ 的平行光弧 (灯当太阳)
 //   二自由度:  A  降秩线 k̃ = 0 (J = 0 且 Φ = 0, 即观测者焦散线);   B_i  成立条件 m_i = 0 的面上 k̃ 贴着这张面;
 //              C_ij  两个成立条件同时取等;   D  h = Σ: 灯当太阳的平行光晕的焦散线 J = 0 与边界线 m_i = 0
-//   截断边 T (眼到晶体的距离上限 ρm·D, 同引擎的截断; 条件里有灯, 每换一次灯重追):
-//     像恰好在截断距离上 ⟺ G = 1 + 2κ(W·E) + (1 − 1/ρm²)κ² = 0,  κ = sin h / (sin Σ/ρm − E_z)  (κ 是一次式, 不用解二次方程);
+//   截断边 T (灯到晶体的距离上限 τm·D, 同引擎晕面网格与边界线的截断 —— 网页的「截断距离」就是离灯的距离; 条件里有灯, 每换一次灯重追):
+//     像恰好在截断距离上 ⟺ |P| = q = 1/τm ⟺ G = 1 + 2κ(W·E) + κ² − q² = 0,  κ = (q sin Σ − sin h) / E_z  (κ 是一次式, 不用解二次方程);
 //     一自由度: G = 0 这条线;  二自由度: 截断面与焦散面 / 各成立条件面的交线 (G = J = 0 / G = m_i = 0), 全画时再加截断面上的折叠 k̃·∇G = 0.
 //   区域切线 R (冰晶的有效区域, 见 region.js; 每换一次灯重追): 晕面与区域的每一块面 g_k = 0 的交线. 一自由度 {v = v0, g_k = 0};
 //     二自由度 {J = 0, g_k = 0} (焦散面) / {m_i = 0, g_k = 0} (边界面). g_k 在晶体位置 X = ρ·d 上取值, 两个像各一支.
@@ -334,20 +334,20 @@ export function makeOutline(Kc, dof, opts = {}) {
     Q.J = det(ux, uy, uz, vx, vy, vz); Q.Pu = -det(ax, ay, az, ux, uy, uz); Q.Pv = -det(ax, ay, az, vx, vy, vz);
     Q.kh = c * Q.J; Q.ku = Q.Pv; Q.kv = -Q.Pu; Q.nu = Math.hypot(ux, uy, uz); Q.nv = Math.hypot(vx, vy, vz);
   }
-  // 截断面 (离眼 ρm) G 及其梯度 (解析). aT = sin Σ/ρm, bT = 1 − 1/ρm² (每换一次灯设一次).
-  //   P = W + κE 的高度是 Σ 且 |P| = κ/ρm ⟹ sin h + κE_z = κ·aT ⟹ κ = sin h/(aT − E_z); G = |P|² − κ²/ρm² (< 0: 像比 ρm 远)
-  let aT = 0, bT = 1, rhoM = Infinity;
+  // 截断面 (离灯 τm) G 及其梯度 (解析). qT = 1/τm, aL = qT·sin Σ (每换一次灯设一次).
+  //   P = W + κE 的高度是 Σ 且 |P| = qT ⟹ sin h + κE_z = aL ⟹ κ = (aL − sin h)/E_z; G = |P|² − qT² (< 0: 像比 τm 远)
+  let qT = 0, aL = 0, tauM = Infinity;
   const TG = { G: 0, Gh: 0, Gu: 0, Gv: 0, kap: 0 };
   function trunc(reg, grad) {
     const E = reg ? R.Er : R.E, ch = R.ch, sh = R.sh;
-    const den = aT - E[2], kap = sh / den, c = ch * E[0] + sh * E[2];
-    TG.kap = kap; TG.G = 1 + 2 * kap * c + bT * kap * kap;
+    const den = E[2], kap = (aL - sh) / den, c = ch * E[0] + sh * E[2];
+    TG.kap = kap; TG.G = 1 + 2 * kap * c + kap * kap - qT * qT;
     if (!grad) return;
     const C = reg ? R.Cr : R.C, w = R.w2;
     const ux = C[6], uz = C[8], vx = C[0] * w[0] + C[3] * w[1] + C[6] * w[2], vz = C[2] * w[0] + C[5] * w[1] + C[8] * w[2];
     const hx = C[3] - E[2], hz = C[5] + E[0];
     const cH = -sh * E[0] + ch * E[2] + ch * hx + sh * hz, cU = ch * ux + sh * uz, cV = ch * vx + sh * vz;
-    const kH = (ch + kap * hz) / den, kU = kap * uz / den, kV = kap * vz / den, f = 2 * (c + bT * kap);
+    const kH = -(ch + kap * hz) / den, kU = -kap * uz / den, kV = -kap * vz / den, f = 2 * (c + kap);
     TG.Gh = 2 * kap * cH + f * kH; TG.Gu = 2 * kap * cU + f * kU; TG.Gv = 2 * kap * cV + f * kV;
   }
   // 区域切线用: 晕点 (当前链上的 E 或 Er) 第 b 个像的晶体位置 (眼为原点, 灯距为 1) → _X; 没有这个像 → 余量 ≤ 0
@@ -669,19 +669,19 @@ export function makeOutline(Kc, dof, opts = {}) {
       for (let b = 0; b < N; b++) { Kc.chainD(cu * b, v0); if (R.M > 0) tryAt(fam, hSig, cu * b, v0, 1, cu, 1); }
     }
   }
-  // 截断边 (每换一次灯都重追; 离眼 ρm, 同引擎). 被截断的那块在参数空间里可以很薄 (只有无界的晕面才碰得到截断球: 远处的晶体看灯和看眼
+  // 截断边 (每换一次灯都重追; 离灯 τm, 同引擎的晕面网格). 被截断的那块在参数空间里可以很薄 (只有无界的晕面才碰得到截断球: 远处的晶体看灯和看眼
   //   几乎是同一个方向, 都挤在回射线 E ≈ −W 附近), 所以不在固定网格上看正负号, 而是逐列 (u, v) 沿 h 找 G < 0 的区间:
-  //   1) 预筛 (不走光路): 用存好的 E, 只让 h 在这一格里变 (G 对 h 的剧烈变化都在 κ = sin h/(aT − E_z) 里, E 本身变得慢), 每格 9 个点;
+  //   1) 预筛 (不走光路): 用存好的 E, 只让 h 在这一格里变 (G 对 h 的剧烈变化都在 κ = (aL − sin h)/E_z 里, E 本身变得慢), 每格 9 个点;
   //   2) 对筛出的区间用真的光路把两头的根二分出来 (截断面上的点), 记下它有效与否、各成立条件的正负、J 与折叠函数 k̃·∇G 的值;
   //   3) 相邻两列的根比一比: J 变号 → 截断面与焦散面的交线 (TJ); 有效性不同 → 与那个成立条件面的交线 (TC);
   //      折叠函数变号 → 截断面上的折叠 (TB, 只在全画时: 它是整块体的轮廓, 不属于哪一张晕面).
-  function lampTrunc(rhoMax, want) {
-    rhoM = rhoMax; aT = Math.sin(hSig) / rhoMax; bT = 1 - 1 / (rhoMax * rhoMax);
-    if (!gE || !(rhoMax > 1.001) || !(rhoMax < 1e6)) return;
+  function lampTrunc(tauMax, want) {
+    tauM = tauMax; qT = 1 / tauMax; aL = qT * Math.sin(hSig);
+    if (!gE || !(tauMax > 1.001) || !(tauMax < 1e6)) return;
     const NHg = gN[0], NU = gN[1], NV = gN[2], nUV = NU * NV, dH = Math.PI / NHg, hN = a => -Math.PI / 2 + dH * (a + 0.5);
-    const I = 1 / 32767, cMax = -Math.sqrt(bT) + 0.75 * dH, SUB = 8, sub = dH / SUB, cellU = TWO / NU, cellV = TWO / NV;
-    // ρ = κ/|P|, |P| ≥ |1 − κ| ⟹ 像比 ρm 远只在 κ ∈ (kLo, kHi) 里可能; 也只在 W·E < −√bT 时可能 (ρ 沿大圆的最大值是 1/√(1 − (W·E)²))
-    const kLo = rhoMax / (1 + rhoMax), kHi = rhoMax / (rhoMax - 1);
+    const I = 1 / 32767, cMax = -Math.sqrt(1 - qT * qT) + 0.75 * dH, SUB = 8, sub = dH / SUB, cellU = TWO / NU, cellV = TWO / NV;
+    // τ = 1/|P|, |P| ≥ |1 − κ| ⟹ 像比 τm 远只在 κ ∈ (1 − qT, 1 + qT) 里可能; 也只在 W·E < −√(1 − qT²) 时可能 (|P|² = 1 + 2κ W·E + κ² ≥ 1 − (W·E)²)
+    const kLo = 1 - qT, kHi = 1 + qT;
     if (!gSg) { gSg = new Uint8Array(nUV); gF = new Float32Array(4 * nUV); }
     const open = gSg, st = gF; open.fill(0);                 // st[4k..]: 这一列当前区间的 hLo, hHi
     const runs = [];                                          // [列, hLo, hHi] …
@@ -693,13 +693,13 @@ export function makeOutline(Kc, dof, opts = {}) {
         const ex = gE[3 * i];
         let any = false;
         if (gNear[i] && ex !== -32768) {
-          const Ex = ex * I, Ez = gE[3 * i + 2] * I, den = aT - Ez;
+          const Ex = ex * I, Ez = gE[3 * i + 2] * I, den = Ez;
           if (den !== 0 && chA * Ex + shA * Ez < cMax) {
-            const k1 = sLo / den, k2 = sHi / den;
+            const k1 = (aL - sLo) / den, k2 = (aL - sHi) / den;
             if ((k1 > k2 ? k1 : k2) > kLo && (k1 < k2 ? k1 : k2) < kHi) {
               for (let j = 0; j <= SUB; j++) {
-                const kap = sp[j] / den;
-                if (!(kap > 0) || !(1 + 2 * kap * (cp[j] * Ex + sp[j] * Ez) + bT * kap * kap < 0)) continue;
+                const kap = (aL - sp[j]) / den;
+                if (!(kap > 0) || !(1 + 2 * kap * (cp[j] * Ex + sp[j] * Ez) + kap * kap - qT * qT < 0)) continue;
                 if (!open[k]) { open[k] = 1; st[4 * k] = hp[j]; }
                 st[4 * k + 1] = hp[j]; any = true;
               }
@@ -837,8 +837,8 @@ export function makeOutline(Kc, dof, opts = {}) {
     return mg;
   }
   /**
-   * 换灯. Sig = 从眼睛看灯的仰角 (弧度); o = { rhoMax, surf, region, par }:
-   *   rhoMax  眼到晶体的最大距离 / 灯距 (同引擎的截断; 不给 = 不截断)
+   * 换灯. Sig = 从眼睛看灯的仰角 (弧度); o = { tauMax, surf, region, par }:
+   *   tauMax  灯到晶体的最大距离 / 灯距 (网页的「截断距离」, 同引擎的晕面网格与边界线; 不给 = 不截断)
    *   surf    'all' 全画 (默认, 测试用) | 'caustic' 焦散面 | i 第 i 个成立条件的边界面 | 'none' 只要降秩线 A.
    *           二自由度只出这张晕面的线: 焦散面 = A + 它被截断 / 区域切出的边; 边界面 i = B_i + C_ij + 它的截断 / 区域边 (A 总出)
    *   region  { mode: 'vol' | 'surf', pieces } (region.js relPieces: 眼为原点、灯距为单位)
@@ -846,13 +846,13 @@ export function makeOutline(Kc, dof, opts = {}) {
    * 返回 [{ cls, i, j, k, b, on, dir: Float32Array, rho: Float32Array }]
    */
   function lamp(Sig, o = {}) {
-    if (typeof o === 'number') o = { rhoMax: o };
+    if (typeof o === 'number') o = { tauMax: o };
     bake();
     if (degenerate) return [];
     hSig = Sig; sinSig = Math.sin(Sig);
     region = o.region && o.region.pieces && o.region.pieces.length ? o.region : null;
     const surf = o.surf ?? 'all', all = surf === 'all', onSurf = !!(region && region.mode === 'surf');
-    const rhoMax = o.rhoMax > 0 ? o.rhoMax : Infinity;
+    const tauMax = o.tauMax > 0 ? o.tauMax : Infinity;
     const want = {
       TB: all && !onSurf, TJ: (all || surf === 'caustic') && !onSurf, TC: i => (all || surf === i) && !onSurf, T1: !onSurf,
       RJ: all || surf === 'caustic', RC: i => all || surf === i, R1: true,
@@ -863,7 +863,7 @@ export function makeOutline(Kc, dof, opts = {}) {
     const sinS = sinSig, out = [], xm = new Float64Array(3);
     fams.length = nBaked;
     if (o.par ?? all) lampParallel();
-    if (Number.isFinite(rhoMax)) lampTrunc(rhoMax, want);
+    if (Number.isFinite(tauMax)) lampTrunc(tauMax, want);
     lampRegion(want);
     const keepBaked = fam => {
       if (onSurf) return false;                  // 面区域: 与灯无关的线只在面上留下几个点
@@ -879,22 +879,22 @@ export function makeOutline(Kc, dof, opts = {}) {
       const wr = (h, E0, E1, E2) => {
         const w = new Float64Array(2 * WREC + 1);
         if (flat) { w[0] = 1; w[1] = E0; w[2] = E1; w[3] = E2; w[5] = 0; w[WREC] = -1; }
-        else if (isT) {      // 截断边上的像: κ 已知 (一次式), 只有一个, 离眼正好 ρm
-          const ch = Math.cos(h), sh = Math.sin(h), kap = sh / (aT - E2), Px = ch + kap * E0, Py = kap * E1, r = Math.hypot(Px, Py);
+        else if (isT) {      // 截断边上的像: κ 已知 (一次式), 只有一个, 离灯正好 τm, 离眼 ρ = κ/|P| = κ·τm
+          const ch = Math.cos(h), sh = Math.sin(h), kap = (aL - sh) / E2, Px = ch + kap * E0, Py = kap * E1, r = Math.hypot(Px, Py);
           w[0] = w[WREC] = -1;
-          if (kap > 0 && r > 1e-12) { const cb = Px / r, sb = Py / r; w[0] = 1; w[1] = E0 * cb + E1 * sb; w[2] = -E0 * sb + E1 * cb; w[3] = E2; w[5] = rhoMax; }
+          if (kap > 0 && r > 1e-12) { const cb = Px / r, sb = Py / r; w[0] = 1; w[1] = E0 * cb + E1 * sb; w[2] = -E0 * sb + E1 * cb; w[3] = E2; w[5] = kap * tauMax; w[6] = 1 / qT; }
         }
         else {
           const ch = Math.cos(h), sh = Math.sin(h);
           warpPt(ch, sh, E0, E1, E2, sinS, Infinity, w, 0); w[2 * WREC] = imgClass(ch, sh, E0, E2, sinS);
           if (isR) w[WREC * (1 - fam.b)] = -1;          // 区域切线只在它那一支的像上
         }
-        // 截断 (离眼 ρm) 与区域: 不在里面的像算没有 (进出处由下面的 rec 二分到边上)
+        // 截断 (离灯 τm) 与区域: 不在里面的像算没有 (进出处由下面的 rec 二分到边上)
         for (let b = 0; b < 2; b++) {
           const q = WREC * b;
           if (!(w[q] > 0)) continue;
           const r = w[q + 5];
-          if (!isT) w[q] = Math.min(w[q], rhoMax - r);
+          if (!isT && !flat) w[q] = Math.min(w[q], tauMax - w[q + 6]);
           if (region && w[q] > 0) { const mg = regionMargin(r * w[q + 1], r * w[q + 2], r * w[q + 3], isR ? fam.k : -1); if (mg < w[q]) w[q] = mg; }
         }
         return w;
