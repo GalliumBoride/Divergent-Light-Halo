@@ -43,7 +43,7 @@ for (const s of scenes) {
   // (1) 漏水
   const [CH, CU, CV] = (process.env.COV || (dof === 2 ? '120,240,240' : '1440,2880,1')).split(',').map(Number), w = new Float64Array(15), sinS = Math.sin(el * DEG);
   const skies = [mkSky(el), mkSky(el + 180)], covs = skies.map(() => new Uint8Array(N * N)), leaks = [];
-  for (let a = 0; a < CH; a++) { Kc.setSun((-90 + 180 * (a + 0.5) / CH) * DEG); for (let b = 0; b < CU; b++) for (let c = 0; c < CV; c++) { Kc.chainD(TWO * (b + 0.37) / CU, dof === 2 ? TWO * (c + 0.61) / CV : Kc.v0); if (!(R.M > 0)) continue; SK.warpPt(R.ch, R.sh, R.E[0], R.E[1], R.E[2], sinS, maxD / dist, w, 0); for (let k = 0; k < 2; k++) if (w[7 * k] > 0) for (let p = 0; p < 2; p++) { const id = skies[p](w[7 * k + 1], w[7 * k + 2], w[7 * k + 3]); if (id >= 0) covs[p][id] = 1; } } }
+  for (let a = 0; a < CH; a++) { Kc.setSun((-90 + 180 * (a + 0.5) / CH) * DEG); for (let b = 0; b < CU; b++) for (let c = 0; c < CV; c++) { Kc.chainD(TWO * (b + 0.37) / CU, dof === 2 ? TWO * (c + 0.61) / CV : Kc.v0); if (!(R.M > 0)) continue; SK.warpPt(R.ch, R.sh, R.E[0], R.E[1], R.E[2], sinS, Infinity, w, 0); for (let k = 0; k < 2; k++) if (w[7 * k] > 0 && w[7 * k + 5] <= maxD / dist) for (let p = 0; p < 2; p++) { const id = skies[p](w[7 * k + 1], w[7 * k + 2], w[7 * k + 3]); if (id >= 0) covs[p][id] = 1; } } }
   for (let p = 0; p < 2; p++) {
     const idx = skies[p], cov = covs[p], wall0 = new Uint8Array(N * N);
     for (const l of lines) for (let i = 0; i + 5 < l.dir.length; i += 3) {
@@ -68,8 +68,8 @@ for (const s of scenes) {
   const pos = l => { const p = new Float64Array(l.dir.length); for (let i = 0; i < l.rho.length; i++) { const r = dist * l.rho[i]; p[3 * i] = r * l.dir[3 * i]; p[3 * i + 1] = r * l.dir[3 * i + 1]; p[3 * i + 2] = r * l.dir[3 * i + 2]; } return p; };
   const of = c => lines.filter(l => l.cls === c).map(pos);
   const mine = of(dof === 2 ? 'A' : 'F'), eng = [...obs.ridge, ...obs.ridgeInf].map(g => g.p);      // ridgeInf = 被截断距离切断的那些段 (仍在截断距离以内)
-  // 引擎的线按离眼的距离截断, 我的按离灯的距离 (截断边就是这么定义的): 只比离灯不超过截断距离的那部分; 离眼太近的点相对距离没有意义
-  const er = el * DEG, Lx = dist * Math.cos(er), Lz = dist * Math.sin(er), inLamp = (x, y, z) => Math.hypot(x - Lx, y, z - Lz) < 0.97 * maxD;
+  // 两边都按离眼的距离截断: 只比截断距离以内的部分 (截断边附近引擎线的端点疏密不一); 离眼太近的点相对距离没有意义
+  const inLamp = (x, y, z) => Math.hypot(x, y, z) < 0.97 * maxD;
   const dC = eng.length ? (mine.length ? q(rel3(eng, mine, 0.05 * dist, inLamp), 0.95) : Infinity) : NaN;
   let dB1 = NaN;
   if (dof === 1) { const b = run('bdry1', base), eb = [...b.entry, ...b.mirror, ...b.tir].map(c => c.p || c).filter(p => p.length >= 6), mm = of('M'); if (eb.length && mm.length) dB1 = q(rel3(eb, mm, 0.05 * dist, inLamp), 0.95); }

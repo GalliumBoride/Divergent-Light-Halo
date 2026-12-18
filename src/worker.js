@@ -27,6 +27,7 @@ import { stitchLayers2 } from './engine/stitch2.js';
 import { skyStepOf } from './engine/mesh2s.js';
 import { meshShellSurface } from './engine/shellmesh.js';
 import { chainOf, surfOfName, makeCreaseJudge, filterFolds, makeOutline } from './engine/skyline.js';
+import { relPieces } from './engine/region.js';
 
 function transferOf(obj, list = []) {
   if (obj && typeof obj === 'object') {
@@ -95,8 +96,9 @@ function chiDegenerate(c) {
 const _skyCache = new Map();
 
 const RUN = {
-  // 天空轮廓: 晕在天球上占的区域的边界线. 返回 lines: [{ cls, p, d }] (cls: 一自由度 F 折叠线 / M 末端点轨迹 / P 灯当太阳的平行光弧;
-  //   二自由度 A 降秩线 / B 边界面的折叠 / C 两个条件同时取等 / D 灯当太阳的平行光晕的线; T 截断边), 三维位置 p 与视方向 d
+  // 天空轮廓: 晕在天球上占的区域的边界线. 返回 lines: [{ cls, i, j, k, on, p, d }] (cls: 一自由度 F 折叠线 / M 末端点轨迹;
+  //   二自由度 A 降秩线 / B 边界面的折叠 / C 两个条件同时取等; T 截断边; R 区域切线), 三维位置 p 与视方向 d.
+  //   a.surf: 二自由度画的是哪张晕面 (只出它的线); a.region: { mode, pieces } 冰晶的有效区域 (世界坐标, 米; region.js compileRegion)
   sky: a => {
     const dof = a.dof === 2 ? 2 : 1, t0 = Date.now();
     if (!a.fp || a.fp.length < 2) return { lines: [], ms: 0, note: 'single' };
@@ -105,13 +107,16 @@ const RUN = {
     let O = _skyCache.get(key), fresh = false;
     if (!O) { O = makeOutline(chainOf(a.fp, dof, !!a.lowitz, a.zeta, a.theta), dof); if (_skyCache.size >= 6) _skyCache.clear(); _skyCache.set(key, O); fresh = true; }
     const er = a.el * Math.PI / 180, dx = a.dist * Math.cos(er), dz = a.dist * Math.sin(er) - a.eye, D = Math.hypot(dx, dz);
-    const ls = O.lamp(Math.atan2(dz, dx), a.maxD / D);
+    let surf = 'all';
+    if (dof === 2) { const sf = surfOfName(a.surf || 'caustic', a.fp.length); surf = !sf ? 'caustic' : sf.kind === 'J' ? 'caustic' : sf.off ? 'none' : sf.i; }      // 光路上没有这张面: 同引擎, 改用焦散
+    const region = a.region && a.region.pieces ? { mode: a.region.mode, pieces: relPieces(a.region.pieces, a.eye, D) } : null;
+    const ls = O.lamp(Math.atan2(dz, dx), { rhoMax: a.maxD / D, surf, region, par: false });
     const lines = ls.map(l => {
       const n = l.rho.length, p = new Float32Array(3 * n);
       for (let i = 0; i < n; i++) { const r = D * l.rho[i]; p[3 * i] = r * l.dir[3 * i]; p[3 * i + 1] = r * l.dir[3 * i + 1]; p[3 * i + 2] = a.eye + r * l.dir[3 * i + 2]; }
-      return { cls: l.cls, p, d: l.dir };
+      return { cls: l.cls, i: l.i, j: l.j, k: l.k, on: l.on, p, d: l.dir };
     });
-    return { lines, ms: Date.now() - t0, fresh, note: O.degenerate ? 'rank1' : O.timedOut ? 'timeout' : '' };
+    return { lines, nF: a.fp.length, dof, ms: Date.now() - t0, fresh, note: O.degenerate ? 'rank1' : O.timedOut ? 'timeout' : '' };
   },
 
   coneH: a => lightConeH(a.fp, a.el, a.dist, a.eye, a.n, a.nH, a.nA, a.maxD, a.zeta, a.theta, a.from, a.to),

@@ -298,6 +298,29 @@
       </div>
       <div class="probe">
         <div class="probe-head">
+          <label class="switch"><input type="checkbox" id="ckRegion"><span class="sw"></span><b data-i18n="probe.region">Crystal region</b></label>
+          <button class="qmark" data-term="region" aria-label="?">?</button>
+        </div>
+        <div class="probe-body" id="regionBody">
+          <div class="field-row">
+            <label for="selRegion" class="lbl" data-i18n="region.shape">Shape</label>
+            <select id="selRegion" class="region-sel"></select>
+          </div>
+          <div class="region-fields" id="regionFields"></div>
+          <div class="region-btns">
+            <button class="btn small" id="btnRegLamp" data-i18n="region.atLamp">Move to lamp</button>
+            <button class="btn small" id="btnRegEye" data-i18n="region.atEye">Move to eye</button>
+            <button class="btn small" id="btnRegReset" data-i18n="region.reset">Default size</button>
+          </div>
+          <div class="slider-row">
+            <label for="slRegionA" class="lbl" data-i18n="probe.opacity">Opacity</label>
+            <input type="range" id="slRegionA" min="0" max="100" step="1">
+          </div>
+          <p class="probe-status" id="regionStatus"></p>
+        </div>
+      </div>
+      <div class="probe">
+        <div class="probe-head">
           <label class="switch"><input type="checkbox" id="ckBg"><span class="sw"></span><b data-i18n="bg.title">Photo overlay</b></label>
           <button class="qmark" data-term="bg" aria-label="?">?</button>
           <label class="switch mini"><input type="checkbox" id="ckBgEdit"><span class="sw"></span><span data-i18n="bg.edit">Drag photo</span></label>

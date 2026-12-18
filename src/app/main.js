@@ -14,6 +14,8 @@ import { distTo, FILL_LO, FILL_HI } from './spacing.js';
 import { parsePath, parseMultiPaths, faceNumFromCompact } from '../engine/crystal.js';
 import { apexDegFromMiller, millerFromApexDeg } from '../engine/lp.js';
 import { criticalRadii, skyStepOf } from '../engine/mesh2s.js';
+import { REGION_SHAPES, regionDefaults, compileRegion, regionFields, regionGeometry, gPiece as gPieceApp } from '../engine/region.js';
+import { makeClipper } from './regionclip.js';
 
 /* global WORKER_SRC */
 const $ = id => document.getElementById(id);
@@ -26,7 +28,7 @@ const C = {
   seam: [44, 160, 44], turn: [140, 86, 75], cusp: [227, 0, 227], caustic: [255, 127, 14],
   cSeam: [107, 142, 35], asym: [110, 110, 110], parArc: [184, 134, 11], ref: [120, 120, 120],
   cone: [214, 39, 40], shell: [0, 128, 96], shellC: [230, 120, 0], blueEdge: [23, 160, 190],
-  end: [20, 20, 20], fold: [255, 127, 14], cuspM: [227, 0, 227], rim: [70, 70, 70], sky: [48, 40, 120],
+  end: [20, 20, 20], fold: [255, 127, 14], cuspM: [227, 0, 227], rim: [70, 70, 70], region: [92, 108, 170],
 };
 const PATHCOL = [[214, 39, 40], [31, 119, 180], [44, 160, 44], [148, 103, 189], [255, 127, 14], [140, 86, 75], [23, 190, 207], [188, 189, 34]];
 const VIRIDIS = [[68, 1, 84], [72, 40, 120], [62, 74, 137], [49, 104, 142], [38, 130, 142], [31, 158, 137], [53, 183, 121], [109, 205, 89], [180, 222, 44], [253, 231, 37]];
@@ -64,8 +66,10 @@ const DEFAULTS = {
   paths: '3-5', mode: 'parry', zeta: -90, theta: 0, colZeta: -90, lowTheta: 0, surf2: 'caustic',
   n: 1.31, apexUp: 56, apexLo: 56, q: 0, maxDist: 80, pyr: false,
   lay: { surf: true, pts: false, colorBy: 'obs', surfA: 100, style2: 'lines', bEntry: true, bMirror: true, bTir: true, bSeam: true, bTurn: true, bCusp: true, bRim: true,
-         caustic: false, sky: true, cSeam: false, cAsym: true, parArc: true, ref22: false, foci: true, ground: true, mirror: true },
+         caustic: false, cSeam: false, cAsym: true, parArc: true, ref22: false, foci: true, ground: true, mirror: true },
   cone: { on: false, h: 22, alpha: 30 },
+  // 冰晶的有效区域 (engine/region.js); 默认参数 = regionDefaults('vol', 'sphere', 默认的灯与眼)
+  region: { on: false, kind: 'vol', shape: 'sphere', cx: 9.85, cy: 0, cz: 1.74, r: 7, sx: 9.85, sy: 4.92, sz: 4.92, yaw: 0, len: 20, ang: 8, th: 1.74, tilt: 0, azim: 0, alpha: 15 },
   shell: { on: false, kappa: -0.301, r: 7.5, master: 'kappa', sphere: true, alpha: 12 },
   bg: { show: true, edit: false, scale: 1, ox: 0, oy: 0, rot: 0, haloT: 0 },
   view: 'split', single: 'sky', sky: { az: 0, el: 10, fov: 180, lens: 2 }, lang: null,
@@ -138,7 +142,7 @@ function ranges(n, k) {
 
 let R = null;            // 主结果 { key, paths: [ … ], t0, ms, done, total }
 let RO = null;           // 焦散 { key, paths: [ … ] }
-let RK = null;           // 天空轮廓 { key, paths: [ { lines: [{ cls, p, d }] } ] }
+let RK = null;           // 天空轮廓 { key, paths: [ { lines: [{ cls, i, j, k, on, p, d }], nF, dof } ] }
 let RC = null;           // 锥切片 { key, data, dof }
 let RS = null;           // 球壳 { key, paths: [ … ], ms }
 const busy = { main: false, dense: false, fill: false, mesh2: false, obs: false, sky: false, cone: false, shell: false, lay2: 0, pts: false };
@@ -552,9 +556,11 @@ function runObs() {
 }
 
 // 天空轮廓 (engine/skyline.js): 与灯无关的线在 Worker 里追一次并缓存, 换灯只平移 —— 拖灯的仰角 / 距离 / 眼高时几十毫秒一次
+// 用到它的: 焦散、各边界线、晕面外缘 (按类别归到这些图层, 见 buildDL), 以及冰晶区域 (区域切出的边 / 截面)
+const skyWanted = () => { const l = S.lay; return !!(l.caustic || l.bEntry || l.bMirror || l.bTir || l.bSeam || l.bRim || regionC()); };
 function runSky() {
-  if (!S.lay.sky) { skyPool.cancel(); busy.sky = false; return; }
-  const key = mainKey();
+  if (!skyWanted()) { skyPool.cancel(); busy.sky = false; RK = null; return; }
+  const rc = regionC(), key = mainKey() + '|' + (rc ? rc.key : '');
   if (RK && RK.key === key) return;
   const cs = codes(), o = orient();
   const old = RK;
@@ -562,7 +568,8 @@ function runSky() {
   const myR = RK;
   const tasks = cs.map(code => ({
     kind: 'sky',
-    args: { ...common(), fp: parsePath(code), dof: o.dof, el: S.elev, dist: S.dist, eye: S.eye, maxD: S.maxDist, zeta: o.zeta, theta: o.theta, lowitz: !!o.lowitz },
+    args: { ...common(), fp: parsePath(code), dof: o.dof, el: S.elev, dist: S.dist, eye: S.eye, maxD: S.maxDist, zeta: o.zeta, theta: o.theta, lowitz: !!o.lowitz,
+            surf: S.surf2, region: rc ? { mode: rc.mode, pieces: rc.pieces } : null },
   }));
   busy.sky = tasks.length > 0; setStatus();
   let first = true;
@@ -875,21 +882,20 @@ function buildDL() {
   const line = (segs, col, width, extra = {}) => { if (segs && segs.length) dl.lines.push({ segs, col, width, ...extra }); };
   const rng = colorRange(lay.colorBy);
   dl.colorRange = rng;
-  // 天空轮廓 (只在天球视角): 一自由度垫在下面 (它和入射 / 反射 / 出射边界线、折叠线重合, 那些线开着时让它们的颜色在上面);
-  //   二自由度压在层线上面 (层线只铺了晕的一部分, 轮廓才是整个晕的边)
-  const skyOn = RK && lay.sky, sky1 = skyOn && orient().dof === 1;
-  if (sky1) for (const o of RK.paths) if (o && o.lines.length) line(o.lines, C.sky, 2.2, { skyOnly: true });
+  const rc = regionC(), regSurf = !!(rc && rc.mode === 'surf');
   if (R) R.paths.forEach((P, ip) => {
     const pcol = lay.colorBy === 'path' ? PATHCOL[ip % PATHCOL.length] : C.pts;
     if (lay.surf && P.mesh && P.mesh.pos.length)
-      dl.meshes.push({ pos: P.mesh.pos, dir: P.mesh.dir, nrm: P.mesh.nrm, cols: meshColors(P.mesh, lay.colorBy, rng), col: pcol });
+      dl.meshes.push({ pos: P.mesh.pos, dir: P.mesh.dir, nrm: P.mesh.nrm, cols: meshColors(P.mesh, lay.colorBy, rng), col: pcol, ip });
     // 平面退化 (灯眼等高的板晶柱面光路): 晕面整块躺在灯眼所在的水平面里, 天空里全在地平线上 — 画成地平线上的弧
     if (lay.surf && P.mesh && P.mesh.sky) line(P.mesh.sky, pcol, 3, { skyOnly: true, body: true });
     const ob = P.mesh && P.mesh.outline;            // 平面退化时的边界线 (边界引擎在这里也退化, 用网格的精确区间端点)
     if (ob) { if (lay.bEntry) line(ob.entry, C.entry, 2); if (lay.bMirror) line(ob.mirror, C.mirror, 2); if (lay.bTir) line(ob.tir, C.tir, 2); }
     const sh = P.dof === 2 && P.shell && P.shell.ok ? P.shell : null;                  // 球壳法的结果 (网格 + 各层的线)
     const st2 = lay.style2 || 'lines', mesh2 = P.dof === 2 && st2 !== 'lines' ? (sh || (P.mesh2 && P.mesh2.pos.length ? P.mesh2 : null)) : null;
-    if (lay.surf && mesh2 && mesh2.pos.length) dl.meshes.push({ pos: mesh2.pos, dir: mesh2.dir, nrm: mesh2.nrm, cols: meshColors(mesh2, lay.colorBy, rng), col: pcol, subdiv: true });
+    if (lay.surf && mesh2 && mesh2.pos.length) dl.meshes.push({ pos: mesh2.pos, dir: mesh2.dir, nrm: mesh2.nrm, cols: meshColors(mesh2, lay.colorBy, rng), col: pcol, subdiv: true, ip });
+    // 面区域: 二自由度只画层线时也要网格来求截面 (不画网格本身)
+    else if (lay.surf && regSurf && P.dof === 2) { const m2 = sh || (P.mesh2 && P.mesh2.pos.length ? P.mesh2 : null); if (m2 && m2.pos.length) dl.meshes.push({ pos: m2.pos, dir: m2.dir, nrm: m2.nrm, cols: meshColors(m2, lay.colorBy, rng), col: pcol, ip, sectionOnly: true }); }
     // 球壳法算出的特殊线: 折叠线 (各层轮廓在天空里掉头处连成的线, 晕面的折痕 —— 按尖点脊线的颜色, 随它的开关) 与
     //   焦线 (整段焦散映到天上同一点的退化处, 比焦散还亮 —— 按晕面的颜色画粗一些)
     const spc = (sh && sh.special) || (P.mesh && P.mesh.shell && P.mesh.special) || null;
@@ -928,7 +934,7 @@ function buildDL() {
         }
         sh.LL = { key: lk, segs, segCols };
       }
-      if (sh.LL.segs.length) dl.lines.push({ segs: sh.LL.segs, segCols: sh.LL.segCols, col: pcol, width: 1, alpha: 0.85, body: true });
+      if (sh.LL.segs.length) dl.lines.push({ segs: sh.LL.segs, segCols: sh.LL.segCols, col: pcol, width: 1, alpha: 0.85, body: true, ip });
     } else if (lay.surf && P.dof === 2 && (st2 !== 'mesh' || !mesh2)) {      // 球壳的还没算好 (或没成): 先画光锥层线
       // 二自由度: 每个 h 层是一条 (或几条) 平行光曲线经锥映射 → 按层着色的线 (数据与配色不变就复用同一组对象)
       const lk = [lay.colorBy, rng ? rng.join(',') : '', P.lver || 0, P.fver || 0, pcol, busy.dense ? 1 : 0].join('|');
@@ -942,7 +948,7 @@ function buildDL() {
         P.layerLines = { key: lk, segs, segCols, fSegs, fCols, fAl };
       }
       const LL = P.layerLines, wl = P.dense.length ? 1 : 1.3;
-      if (LL.segs.length) dl.lines.push({ segs: LL.segs, segCols: LL.segCols, col: pcol, width: wl, alpha: 0.85, body: true });
+      if (LL.segs.length) dl.lines.push({ segs: LL.segs, segCols: LL.segCols, col: pcol, width: wl, alpha: 0.85, body: true, ip });
       if (LL.fSegs.length) dl.lines.push({ segs: LL.fSegs, segCols: LL.fCols, vAlpha: LL.fAl, col: pcol, width: wl, alpha: 0.85, only3d: true, body: true });
     }
     if (lay.pts) {
@@ -956,7 +962,7 @@ function buildDL() {
       if (lay.bEntry) line(P.bdry.entry, C.entry, 2);
       if (lay.bMirror) line(P.bdry.mirror, C.mirror, 2);
       if (lay.bTir) line(P.bdry.tir, C.tir, 2);
-      if (lay.parArc) line(P.bdry.parArc, C.parArc, 1.6, { dash: [6, 4], skyOnly: true });
+      if (lay.parArc) line(P.bdry.parArc, C.parArc, 1.6, { dash: [6, 4], skyOnly: true, atEye: true });
     }
     if (P.dof === 2 && lay.bRim) line(rimsOf(P), C.rim, 1.6);
     if (P.edges) {
@@ -965,17 +971,59 @@ function buildDL() {
       if (lay.bSeam) line(P.edges.seam, C.seam, 2);
       if (lay.bTurn) line(P.edges.turn, C.turn, 2);
       if (lay.bCusp) line(P.edges.cusp, C.cusp, 2);
-      if (lay.parArc) line(P.edges.parArc, C.parArc, 1.6, { dash: [6, 4], skyOnly: true });
+      if (lay.parArc) line(P.edges.parArc, C.parArc, 1.6, { dash: [6, 4], skyOnly: true, atEye: true });
     }
   });
-  if (RO && lay.caustic) for (const o of RO.paths) {
-    if (!o) continue;
-    line(o.ridge, C.caustic, 2.8);
-    line(o.ridgeInf, C.caustic, 2.4, { dash: [7, 4] });
+  // 天空轮廓 (engine/skyline.js, 闭式, 换灯只平移): 按类别归到各图层 —— 焦散 (F 折叠线 / A 降秩线) 归「发散焦散」,
+  //   末端点轨迹 / 边界面的折叠 (M / B) 归那个成立条件的边界线, 两个条件同时取等 (C) 归另一个条件, 截断 / 区域切出的边 (T / R) 归「晕面外缘」.
+  //   二自由度只出选中的那张晕面的线 (Worker 按 S.surf2 挑). 焦散与边界线只画在天球视角 (三维里有引擎自己的线); 外缘两边都画.
+  //   面区域: R 线就是截面 (晕本身), 按晕面的着色画.
+  const mineSky = new Set();
+  if (RK) RK.paths.forEach((o, ip) => {
+    if (!o || !o.lines.length) return;
+    mineSky.add(ip);
+    const nF = o.nF || 2, own = surfIndexOf(S.surf2, nF), dof = o.dof || 1;
+    const cond = i => i === 0 ? 'bEntry' : i === nF - 1 ? 'bTir' : dof === 1 ? 'bMirror' : 'bSeam';
+    const groups = new Map(), add = (id, l) => { let g = groups.get(id); if (!g) groups.set(id, g = []); g.push(l); };
+    for (const l of o.lines) {
+      if (l.cls === 'F' || l.cls === 'A') add('caustic', l);
+      else if (l.cls === 'M' || l.cls === 'B') add(cond(l.i), l);
+      else if (l.cls === 'C') add(cond(own === l.i ? l.j : l.i), l);
+      else if (l.cls === 'R' && regSurf) add('body', l);
+      else if (l.cls === 'T' || l.cls === 'R') add('bRim', l);
+    }
+    for (const [id, ls] of groups) {
+      if (id === 'body') {
+        if (!lay.surf) continue;
+        const pcol = lay.colorBy === 'path' ? PATHCOL[ip % PATHCOL.length] : C.pts, lk = [lay.colorBy, rng ? rng.join(',') : '', pcol].join('|');
+        if (!o.SL || o.SL.key !== lk) {
+          const D = baseline(), segs = [], segCols = [], cm = lay.colorBy, byCol = rng && RANGE_MODES.includes(cm);
+          for (const l of ls) {
+            const n = l.p.length / 3;
+            for (let i = 0; i + 1 < n; i += 23) {
+              const j = Math.min(n, i + 24);
+              segs.push({ p: l.p.subarray(3 * i, 3 * j), d: l.d.subarray(3 * i, 3 * j) });
+              segCols.push(byCol ? ptCol(cm, rng, l.p, (i + j) >> 1, L, E, D) : pcol);
+            }
+          }
+          o.SL = { key: lk, segs, segCols };
+        }
+        dl.lines.push({ segs: o.SL.segs, segCols: o.SL.segCols, col: pcol, width: 2.4, alpha: 0.95, body: true, noClip: true });
+        continue;
+      }
+      if (!lay[id]) continue;
+      const rim = id === 'bRim';
+      line(ls, SKYCOL[id], id === 'caustic' ? 2.8 : rim ? 1.6 : 2, { skyOnly: !rim, noClip: true });
+    }
+  });
+  if (RO && lay.caustic) RO.paths.forEach((o, ip) => {
+    if (!o) return;
+    const o3 = mineSky.has(ip) ? { only3d: true } : {};      // 天球视角里用闭式的那条 (上面), 这里只画三维
+    line(o.ridge, C.caustic, 2.8, o3);
+    line(o.ridgeInf, C.caustic, 2.4, { dash: [7, 4], ...o3 });
     if (lay.cSeam) line(o.seam, C.cSeam, 1.8);
     if (lay.cAsym) line(o.asym, C.asym, 1.2, { dash: [4, 4] });
-  }
-  if (skyOn && !sky1) for (const o of RK.paths) if (o && o.lines.length) line(o.lines, C.sky, 2.2, { skyOnly: true });
+  });
   if (RC && RC.data && S.cone.on) {
     const d = RC.data;
     if (RC.dof === 1) { if (d.crystal) dl.marks.push({ pts: d.crystal, col: C.cone, kind: 'pt', size: 1.6 }); }
@@ -996,7 +1044,90 @@ function buildDL() {
     }
   }
   if (S.shell.on) dl.shell = { r: RS ? RS.r : shellRadius(), sphere: S.shell.sphere, alpha: S.shell.alpha / 100 };
+  if (rc) applyRegion(dl, rc, E);
   return dl;
+}
+
+// ============================================================ 冰晶区域 (engine/region.js 定义, app/regionclip.js 裁剪)
+let _rc = { key: '', c: null }, _clip = null, _rgeo = { key: '', g: null };
+function regionC() {
+  const key = JSON.stringify(S.region);
+  if (_rc.key !== key) _rc = { key, c: compileRegion(S.region) };
+  return _rc.c;
+}
+const SKYCOL = { caustic: C.caustic, bEntry: C.entry, bMirror: C.mirror, bTir: C.tir, bSeam: C.seam, bRim: C.rim };
+// 网页的曲面名 → 天空轮廓里成立条件的编号 (C 线归 "另一个" 条件时用): 入射 0, 出射 nF − 1, 反弹 N → N; 焦散 / 蓝边 → 'caustic'
+function surfIndexOf(name, nF) {
+  if (name === 'entry') return 0;
+  if (name === 'exit') return nF - 1;
+  const m = /^deg(\d+)$/.exec(name || '');
+  return m && +m[1] >= 1 && +m[1] <= nF - 2 ? +m[1] : 'caustic';
+}
+// 把显示列表裁到区域里 (体积) / 换成截面 (面). 闭式的线 (noClip) 已经在 Worker 里裁好; 平行光弧 (atEye) 是贴在眼前的晶体, 看眼在不在区域里
+function applyRegion(dl, rc, E) {
+  if (!_clip || _clip.reg !== rc) _clip = makeClipper(rc);
+  const cl = _clip, surf = rc.mode === 'surf';
+  const eyeIn = cl.inside(E[0], E[1], E[2]) && (!surf || Math.abs(cl.f0(E[0], E[1], E[2])) < 1e-9);
+  if (!surf) {
+    dl.meshes = dl.meshes.filter(m => !m.sectionOnly).map(m => cl.clipMesh(m)).filter(m => m.pos.length);
+    dl.clouds = dl.clouds.map(c => cl.clipCloud(c)).filter(c => c.pts.length);
+    dl.lines = dl.lines.map(ln => ln.noClip ? ln : ln.atEye ? (eyeIn ? ln : null) : cl.clipLine(ln)).filter(Boolean);
+    dl.marks = dl.marks.map(mk => {
+      const n = mk.pts.length / 3, keep = [];
+      for (let i = 0; i < n; i++) if (cl.inside(mk.pts[3 * i], mk.pts[3 * i + 1], mk.pts[3 * i + 2])) keep.push(i);
+      if (keep.length === n) return mk;
+      const pick = (a, w) => a ? Float32Array.from(keep.flatMap(i => Array.from(a.subarray(w * i, w * i + w)))) : a;
+      return keep.length ? { ...mk, pts: pick(mk.pts, 3), dirs: pick(mk.dirs, 3) } : null;
+    }).filter(Boolean);
+  } else {
+    // 面: 晕面 → 截面 (闭式的截面已经有了的光路就不用网格求); 边界线 → 它穿过这张面的点; 层线、焦线、采样点、平行光弧不画
+    const exact = new Set();
+    if (RK) RK.paths.forEach((o, ip) => { if (o && o.lines.some(l => l.cls === 'R')) exact.add(ip); });
+    const extra = [], marks = [], viaMesh = new Set();
+    for (const m of dl.meshes) {
+      if (exact.has(m.ip)) continue;
+      const sc = cl.sectionMesh(m, m.col);
+      if (sc.segs.length) { extra.push({ segs: sc.segs, segCols: sc.segCols, col: m.col, width: 2.4, alpha: 0.95, body: true, noClip: true }); viaMesh.add(m.ip); }
+    }
+    dl.lines = dl.lines.filter(ln => {
+      if (ln.noClip) return true;
+      if (ln.body) {
+        // 既没有闭式截面也没有网格的光路 (二自由度只画层线、网格还没算): 层线穿过这张面的点 = 截面上的点
+        if (ln.ip !== undefined && !exact.has(ln.ip) && !viaMesh.has(ln.ip) && !ln.only3d) {
+          const x = cl.crossLine(ln);
+          if (x.pts.length) marks.push({ pts: x.pts, dirs: x.dirs, col: ln.col, kind: 'dot', size: 2.6 });
+        }
+        return false;
+      }
+      if (ln.atEye) return eyeIn;
+      const x = cl.crossLine(ln);
+      if (x.pts.length) marks.push({ pts: x.pts, dirs: x.dirs, col: ln.col, kind: 'dot', size: 3.4 });
+      return false;
+    });
+    dl.lines.push(...extra);
+    dl.meshes = []; dl.clouds = [];
+    dl.marks = dl.marks.filter(mk => mk.kind !== 'pt').concat(marks);
+  }
+  // 区域本身: 三维里半透明, 两个视图里都画它的轮廓 (直线段按 1/32 细分, 天空里才弯得对)
+  if (S.region.alpha > 0) {
+    const ext = Math.max(S.dist, S.maxDist * 0.5), gk = _rc.key + '|' + ext;
+    if (_rgeo.key !== gk) {
+      const g = regionGeometry(S.region, ext);
+      const dens = ls => ls.map(l => {
+        const n = l.length / 3, o = [];
+        for (let i = 0; i + 1 < n; i++) for (let k = 0; k < 32; k++) { const t2 = k / 32; for (let q = 0; q < 3; q++) o.push(l[3 * i + q] + t2 * (l[3 * i + 3 + q] - l[3 * i + q])); }
+        o.push(l[3 * n - 3], l[3 * n - 2], l[3 * n - 1]);
+        return Float32Array.from(o);
+      });
+      _rgeo = { key: gk, g, segs: g ? dens(g.lines) : [], grid: g ? g.grid : [] };
+    }
+    if (_rgeo.g) {
+      const a = Math.min(1, 0.35 + S.region.alpha / 100);
+      dl.region = { tris: _rgeo.g.tris, alpha: S.region.alpha / 100 * 0.6, key: _rgeo.key };
+      dl.lines.push({ segs: _rgeo.segs, col: C.region, width: 1.2, alpha: a, noClip: true, noMirror: true });
+      if (_rgeo.grid.length) dl.lines.push({ segs: _rgeo.grid, col: C.region, width: 1, alpha: a * 0.6, noClip: true, noMirror: true, only3d: true });
+    }
+  }
 }
 
 // ============================================================ 视图
@@ -1161,9 +1292,8 @@ const LAYERS = [
   { id: 'bSeam', col: C.seam, term: 'bSeam', dof: 2 },
   { id: 'bTurn', col: C.turn, term: 'bTurn', dof: 2 },
   { id: 'bCusp', col: C.cusp, term: 'bCusp', dof: 2 },
-  { id: 'bRim', col: C.rim, term: 'bRim', dof: 2 },
+  { id: 'bRim', col: C.rim, term: 'bRim' },
   { g: 'lg.caustic' },
-  { id: 'sky', col: C.sky, term: 'sky' },
   { id: 'caustic', col: C.caustic, w: 3.2, term: 'caustic' },
   { id: 'cSeam', col: C.cSeam, term: 'cSeam', dof: 1, sub: 'caustic' },
   { id: 'cAsym', col: C.asym, dash: true, term: 'cAsym', dof: 1, sub: 'caustic' },
@@ -1186,14 +1316,14 @@ function layerCount(id) {
     if (P.edges) { if (id === 'bEntry') add(P.edges.entry); if (id === 'bTir') add(P.edges.tir); if (id === 'bSeam') add(P.edges.seam); if (id === 'bTurn') add(P.edges.turn); if (id === 'bCusp') add(P.edges.cusp); if (id === 'parArc') add(P.edges.parArc); }
   }
   if (RO && S.lay.caustic) for (const o of RO.paths) if (o) { if (id === 'caustic') { add(o.ridge); add(o.ridgeInf); } if (id === 'cSeam') add(o.seam); if (id === 'cAsym') add(o.asym); }
-  if (RK && S.lay.sky && id === 'sky') for (const o of RK.paths) if (o) add(o.lines);
+  if (RK && id === 'bRim') for (const o of RK.paths) if (o) add(o.lines.filter(l => l.cls === 'T' || (l.cls === 'R' && !(regionC() && regionC().mode === 'surf'))));
   if (id === 'pts') { let k = 0; for (const P of R.paths) k += pathCloud(P).pts.length / 3; return fmtN(k); }
   if (id === 'surf') {
     let k = 0, c = 0;
     for (const P of R.paths) { if (P.mesh) k += P.mesh.nTri; if (P.mesh2 && S.lay.style2 !== 'lines') k += P.mesh2.nTri; for (const l of P.layers) if (l) c += l.curves.length; for (const l of P.dense) c += l.curves.length; }
     return k ? fmtN(k) + ' △' : c ? String(c) : '';
   }
-  if (['bEntry', 'bMirror', 'bTir', 'bSeam', 'bTurn', 'bCusp', 'bRim', 'caustic', 'sky', 'cSeam', 'cAsym', 'parArc'].includes(id)) return String(n);
+  if (['bEntry', 'bMirror', 'bTir', 'bSeam', 'bTurn', 'bCusp', 'bRim', 'caustic', 'cSeam', 'cAsym', 'parArc'].includes(id)) return String(n);
   return '';
 }
 let layersBuilt = '';
@@ -1221,7 +1351,7 @@ function renderLayers() {
       S.lay[cb.dataset.lay] = cb.checked; save();
       const id = cb.dataset.lay;
       if (id === 'caustic' || id === 'cSeam' || id === 'cAsym') runObs();
-      if (id === 'sky') runSky();
+      if (['caustic', 'bEntry', 'bMirror', 'bTir', 'bSeam', 'bRim'].includes(id)) runSky();
       if (id === 'pts') runPts();
       if (is2() && S.shell.on && ['caustic', 'bEntry', 'bTir', 'bSeam'].includes(id)) runShell();
       refresh(); setStatus();
@@ -1492,6 +1622,91 @@ $('inRad').addEventListener('change', e => {
   const v = parseFloat(e.target.value); if (!(v > 0)) return;
   S.shell.r = v; S.shell.master = 'r'; syncShellPair(); save(); schedule();
 });
+// 冰晶区域: 形状 (体积 / 面) + 各自的参数. 换形状时按当前的灯与眼给默认参数 (engine/region.js regionDefaults)
+const RF_UNIT = { r: 'm', sx: 'm', sy: 'm', sz: 'm', yaw: '°', len: 'm', ang: '°', th: 'm', tilt: '°', azim: '°' };
+const RF_RANGE = { r: [0.01, 1e5], sx: [0.01, 1e5], sy: [0.01, 1e5], sz: [0.01, 1e5], len: [0.01, 1e5], th: [0.01, 1e5], ang: [0.5, 89.5], tilt: [0, 180], azim: [-360, 360], yaw: [-360, 360] };
+const r1 = x => Math.round(x * 100) / 100;
+function regionChanged() { save(); runSky(); refresh(); setStatus(); }
+let regionSelLang = '';
+function renderRegion() {
+  const Rg = S.region, sel = $('selRegion'), box = $('regionFields');
+  if (regionSelLang !== getLang()) {
+    regionSelLang = getLang();
+    sel.innerHTML = ['vol', 'surf'].map(k => `<optgroup label="${esc(t('region.' + k))}">`
+      + REGION_SHAPES[k].map(sh => `<option value="${k}:${sh}">${esc(t('rshape.' + k + '.' + sh))}</option>`).join('') + '</optgroup>').join('');
+    box.dataset.sig = '';
+  }
+  sel.value = Rg.kind + ':' + Rg.shape;
+  const sig = getLang() + Rg.kind + Rg.shape;
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    const ax = Rg.shape === 'plane' || Rg.shape === 'slab' ? 'n' : 'axis';
+    const cl = Rg.shape === 'cone' ? 'rf.apex' : Rg.shape === 'plane' ? 'rf.point' : 'rf.c';
+    let html = `<div class="rrow xyz"><span class="lbl">${esc(t(cl))}</span>`
+      + ['cx', 'cy', 'cz'].map(k => `<span class="numbox"><input type="number" data-rf="${k}" step="0.5" aria-label="${k.slice(1)}"><i>${k.slice(1)}</i></span>`).join('') + '</div>';
+    for (const k of regionFields(Rg.kind, Rg.shape)) {
+      if (k[0] === 'c' && k.length === 2) continue;
+      const rg = RF_RANGE[k], lab = k === 'tilt' || k === 'azim' ? `rf.${k}.${ax}` : 'rf.' + k;
+      html += `<div class="rrow"><label class="lbl">${esc(t(lab))}</label><span class="numbox"><input type="number" data-rf="${k}" step="${RF_UNIT[k] === '°' ? 1 : 0.5}"${rg ? ` min="${rg[0]}" max="${rg[1]}"` : ''}><i>${RF_UNIT[k]}</i></span></div>`;
+    }
+    box.innerHTML = html;
+    for (const el of box.querySelectorAll('input[data-rf]')) el.addEventListener('change', () => {
+      const v = parseFloat(el.value), k = el.dataset.rf, rg = RF_RANGE[k];
+      if (!Number.isFinite(v) || (rg && (v < rg[0] || v > rg[1]))) { el.classList.add('invalid'); return; }
+      el.classList.remove('invalid'); S.region[k] = v; regionChanged();
+    });
+  }
+  for (const el of box.querySelectorAll('input[data-rf]')) if (document.activeElement !== el) el.value = S.region[el.dataset.rf];
+  $('ckRegion').checked = Rg.on; $('regionBody').classList.toggle('off', !Rg.on);
+  $('slRegionA').value = Rg.alpha;
+  // 状态: 体积 / 面在做什么 + 闭式解出几条 + 镜像提醒
+  let st = '';
+  const rc = regionC();
+  if (Rg.on && rc) {
+    st = t('region.coords') + '\n' + t(rc.mode === 'surf' ? 'region.statSurf' : 'region.statVol');
+    if (RK) {
+      let n = 0, miss = 0;
+      RK.paths.forEach(o => { if (!o) return; const k = o.lines.filter(l => l.cls === 'R').length; n += k; if (rc.mode === 'surf' && !k) miss++; });
+      st += '\n' + t('region.exact', { n, what: t(rc.mode === 'surf' ? 'region.whatSec' : 'region.whatRim') });
+      if (miss) st += '\n' + t('region.meshSec');
+    }
+    const { E } = scene();
+    if (makeClipper(rc).inside(E[0], E[1], E[2]) && rc.mode === 'vol') st += '\n' + t('region.eyeIn');
+    if (S.lay.mirror && !regionSymmetric(rc)) st += '\n' + t('region.mirrorWarn');
+  }
+  $('regionStatus').textContent = st;
+}
+// 区域关于灯–眼竖直面 (y = 0) 左右对称吗: 随机点与它的镜像点上各块面的 g 的最大值比一比 (体积: 里外一样; 面: 到面的距离一样)
+function regionSymmetric(rc) {
+  const span = Math.max(S.dist, S.maxDist);
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const gmax = (x, y, z) => { let m = -Infinity; for (const p of rc.pieces) { const g = gPieceApp(p, x, y, z); if (g > m) m = g; } return m; };
+  for (let i = 0; i < 400; i++) {
+    const x = (2 * rnd() - 1) * span, y = (2 * rnd() - 1) * span, z = (2 * rnd() - 1) * span;
+    const a = rc.mode === 'surf' ? Math.abs(gPieceApp(rc.pieces[0], x, y, z)) : gmax(x, y, z), b = rc.mode === 'surf' ? Math.abs(gPieceApp(rc.pieces[0], x, -y, z)) : gmax(x, -y, z);
+    if (Math.abs(a - b) > 1e-6 * span) return false;
+  }
+  return true;
+}
+$('ckRegion').addEventListener('change', e => {
+  S.region.on = e.target.checked;
+  regionChanged();
+});
+$('selRegion').addEventListener('change', e => {
+  const [kind, shape] = e.target.value.split(':'), { L, E } = scene();
+  Object.assign(S.region, regionDefaults(kind, shape, L, E));
+  regionChanged();
+});
+$('btnRegLamp').addEventListener('click', () => { const { L } = scene(); Object.assign(S.region, { cx: r1(L[0]), cy: r1(L[1]), cz: r1(L[2]) }); regionChanged(); });
+$('btnRegEye').addEventListener('click', () => { const { E } = scene(); Object.assign(S.region, { cx: r1(E[0]), cy: r1(E[1]), cz: r1(E[2]) }); regionChanged(); });
+$('btnRegReset').addEventListener('click', () => {
+  const { L, E } = scene(), d = regionDefaults(S.region.kind, S.region.shape, L, E);
+  for (const k of ['r', 'sx', 'sy', 'sz', 'yaw', 'len', 'ang', 'th', 'tilt', 'azim']) S.region[k] = d[k];
+  regionChanged();
+});
+$('slRegionA').addEventListener('input', e => { S.region.alpha = +e.target.value; save(); refresh(); });
+
 // κ 与 r 互为主从: 用户最后改的那个是主量, 灯/眼变动时保持它, 回填另一个
 function syncShellPair() {
   const D = baseline();
@@ -1533,6 +1748,7 @@ function renderProbes() {
     }
   }
   $('shellStatus').textContent = ss;
+  renderRegion();
 }
 
 // ============================================================ 底图对比 (只在观测者天空里)
@@ -1723,8 +1939,8 @@ $('btnCsv').addEventListener('click', () => {
     if (P.edges) { dumpSegs('entry', pc, P.edges.entry); dumpSegs('exit', pc, P.edges.tir); dumpSegs('seam', pc, P.edges.seam); dumpSegs('turn', pc, P.edges.turn); dumpSegs('cusp', pc, P.edges.cusp); }
     const ob = RO && S.lay.caustic ? RO.paths[ip] : null;
     if (ob) { dumpSegs('caustic', pc, ob.ridge); dumpSegs('caustic_unbounded', pc, ob.ridgeInf); dumpSegs('seam_image', pc, ob.seam); }
-    const sk = RK && S.lay.sky ? RK.paths[ip] : null;
-    if (sk) for (const cls of 'FMPABCDT') dumpSegs('sky_outline_' + cls, pc, sk.lines.filter(l => l.cls === cls));
+    const sk = RK ? RK.paths[ip] : null;
+    if (sk) for (const cls of 'FMABCTR') dumpSegs('sky_outline_' + cls, pc, sk.lines.filter(l => l.cls === cls));
     const sh = RS && S.shell.on ? RS.paths[ip] : null;
     if (sh) dumpSegs('shell', pc, sh.curves);
   });
@@ -1844,4 +2060,4 @@ bgDB.get().then(r => { if (r && r.blob) loadBg(r.blob, r.name, false); });
 if (/[#&]tour\b/.test(location.hash) || (!tourSeen() && !/[#&]notour\b/.test(location.hash))) setTimeout(() => tour.start(), 600);
 
 // 调试/自动化截图用 (控制台可用): 视图对象与状态
-window.__dlh = { v3, sky, S, refresh, pool, tour, schedule, get R() { return R; }, get RK() { return RK; } };
+window.__dlh = { v3, sky, S, refresh, pool, tour, schedule, buildDL, regionC, get R() { return R; }, get RK() { return RK; } };

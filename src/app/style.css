@@ -280,3 +280,16 @@
   .pane-head .seg button { padding: 0 6px; }
   .cb-lab { display: none; }
 }
+
+/* ============================================================ 冰晶区域 (工具页) */
+.region-sel { flex: 1; min-width: 0; height: 28px; }
+.region-fields { display: flex; flex-direction: column; gap: 6px; }
+.region-fields .rrow { display: flex; align-items: center; gap: 6px; }
+.region-fields .rrow .lbl { min-width: 74px; }
+.region-fields .rrow.xyz { flex-wrap: wrap; }
+.region-fields .rrow.xyz .lbl { width: 100%; }
+.region-fields .rrow.xyz .numbox { flex: 1 1 0; min-width: 0; }
+.region-fields .rrow.xyz .numbox input { width: 100%; min-width: 0; }
+.region-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.region-btns .btn { flex: 1 1 auto; padding: 0 8px; }
+.region-fields .numbox i { font-style: normal; }

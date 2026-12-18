@@ -13,6 +13,7 @@
 
 import { PathCtx, OMode, orientOf, K, SqK } from './lp.js';
 import { lpFaceFromCompact } from './crystal.js';
+import { gPiece } from './region.js';
 
 const DEG = Math.PI / 180, TWO = 2 * Math.PI;
 
@@ -266,9 +267,12 @@ export function filterFolds(special, judge, L, Ey, stat = {}, muTol = 1e-5) {
 //   一自由度 (v 固定):  F  折叠线 Φ(E_u) = 0;   M_i  平行光弧的末端点 (m_i = 0) 随 h 的轨迹;   P  h = Σ 的平行光弧 (灯当太阳)
 //   二自由度:  A  降秩线 k̃ = 0 (J = 0 且 Φ = 0, 即观测者焦散线);   B_i  成立条件 m_i = 0 的面上 k̃ 贴着这张面;
 //              C_ij  两个成立条件同时取等;   D  h = Σ: 灯当太阳的平行光晕的焦散线 J = 0 与边界线 m_i = 0
-//   截断边 T (只有无界的晕面才有; 灯到晶体的距离上限 τmax·D 把它截断, 条件里有灯, 每换一次灯重追):
-//     像恰好在截断距离上 ⟺ G = |W + κE|² − q² = 0,  q = 1/τmax,  κ = (q·sin Σ − sin h)/E_z  (κ 是一次式, 不用解二次方程);
-//     一自由度: G = 0 这条线;  二自由度: 截断面 G = 0 上的折叠 k̃·∇G = 0, 加上它与各成立条件面的交线 G = m_i = 0.
+//   截断边 T (眼到晶体的距离上限 ρm·D, 同引擎的截断; 条件里有灯, 每换一次灯重追):
+//     像恰好在截断距离上 ⟺ G = 1 + 2κ(W·E) + (1 − 1/ρm²)κ² = 0,  κ = sin h / (sin Σ/ρm − E_z)  (κ 是一次式, 不用解二次方程);
+//     一自由度: G = 0 这条线;  二自由度: 截断面与焦散面 / 各成立条件面的交线 (G = J = 0 / G = m_i = 0), 全画时再加截断面上的折叠 k̃·∇G = 0.
+//   区域切线 R (冰晶的有效区域, 见 region.js; 每换一次灯重追): 晕面与区域的每一块面 g_k = 0 的交线. 一自由度 {v = v0, g_k = 0};
+//     二自由度 {J = 0, g_k = 0} (焦散面) / {m_i = 0, g_k = 0} (边界面). g_k 在晶体位置 X = ρ·d 上取值, 两个像各一支.
+//     体积区域: 其余各条线只留区域里面的部分 (逐点判, 进出处二分); 面区域: 晕 = 晕面与这张面的交线, 只有 R 线.
 //   Φ(τ) = −E_y·τ_z − c·E·(E_h × τ),  c = cos h·(cos h·E_z − sin h·E_x);   k̃ = (c·J, Φ(E_v), −Φ(E_u)) = 像不动的方向
 //   平移 (warpPt): 太阳 W = (cos h, 0, sin h), 晕点 E → 灯的方向 P = W + κE (κ > 0) 落在高度 Σ 上 (二次方程, 至多两个像);
 //     把 P 转到方位 0: 像的方向 = E 绕天顶转 −方位(P), 离眼 ρ = κ/|P| (灯距为 1), 离灯 τ = 1/|P|.
@@ -330,20 +334,35 @@ export function makeOutline(Kc, dof, opts = {}) {
     Q.J = det(ux, uy, uz, vx, vy, vz); Q.Pu = -det(ax, ay, az, ux, uy, uz); Q.Pv = -det(ax, ay, az, vx, vy, vz);
     Q.kh = c * Q.J; Q.ku = Q.Pv; Q.kv = -Q.Pu; Q.nu = Math.hypot(ux, uy, uz); Q.nv = Math.hypot(vx, vy, vz);
   }
-  // 截断面 G 及其梯度 (解析). qT = 1/τmax, sT = qT·sin Σ (每换一次灯设一次)
-  let qT = 0, sT = 0;
+  // 截断面 (离眼 ρm) G 及其梯度 (解析). aT = sin Σ/ρm, bT = 1 − 1/ρm² (每换一次灯设一次).
+  //   P = W + κE 的高度是 Σ 且 |P| = κ/ρm ⟹ sin h + κE_z = κ·aT ⟹ κ = sin h/(aT − E_z); G = |P|² − κ²/ρm² (< 0: 像比 ρm 远)
+  let aT = 0, bT = 1, rhoM = Infinity;
   const TG = { G: 0, Gh: 0, Gu: 0, Gv: 0, kap: 0 };
   function trunc(reg, grad) {
     const E = reg ? R.Er : R.E, ch = R.ch, sh = R.sh;
-    const kap = (sT - sh) / E[2], c = ch * E[0] + sh * E[2];
-    TG.kap = kap; TG.G = 1 + 2 * kap * c + kap * kap - qT * qT;
+    const den = aT - E[2], kap = sh / den, c = ch * E[0] + sh * E[2];
+    TG.kap = kap; TG.G = 1 + 2 * kap * c + bT * kap * kap;
     if (!grad) return;
     const C = reg ? R.Cr : R.C, w = R.w2;
     const ux = C[6], uz = C[8], vx = C[0] * w[0] + C[3] * w[1] + C[6] * w[2], vz = C[2] * w[0] + C[5] * w[1] + C[8] * w[2];
     const hx = C[3] - E[2], hz = C[5] + E[0];
     const cH = -sh * E[0] + ch * E[2] + ch * hx + sh * hz, cU = ch * ux + sh * uz, cV = ch * vx + sh * vz;
-    const kH = -(ch + kap * hz) / E[2], kU = -kap * uz / E[2], kV = -kap * vz / E[2], f = 2 * (c + kap);
+    const kH = (ch + kap * hz) / den, kU = kap * uz / den, kV = kap * vz / den, f = 2 * (c + bT * kap);
     TG.Gh = 2 * kap * cH + f * kH; TG.Gu = 2 * kap * cU + f * kU; TG.Gv = 2 * kap * cV + f * kV;
+  }
+  // 区域切线用: 晕点 (当前链上的 E 或 Er) 第 b 个像的晶体位置 (眼为原点, 灯距为 1) → _X; 没有这个像 → 余量 ≤ 0
+  const _w = new Float64Array(2 * WREC + 1), _X = new Float64Array(3);
+  let sinSig = 0, region = null;
+  function imageX(reg, b) {
+    let E = reg ? R.Er : R.E;
+    if (!(E[0] === E[0])) E = R.Er;
+    const en = Math.hypot(E[0], E[1], E[2]);
+    if (!(en > 0)) return -1;
+    warpPt(R.ch, R.sh, E[0] / en, E[1] / en, E[2] / en, sinSig, Infinity, _w, 0);
+    const q = WREC * b;
+    if (!(_w[q] > 0)) return -1;
+    _X[0] = _w[q + 5] * _w[q + 1]; _X[1] = _w[q + 5] * _w[q + 2]; _X[2] = _w[q + 5] * _w[q + 3];
+    return _w[q];
   }
   const Bof = i => { const d = R.dm, w = R.w2; return Q.kh * d[3 * i + 1] + Q.ku * d[3 * i + 2] + Q.kv * (d[3 * i] * w[0] + d[3 * i + 1] * w[1] + d[3 * i + 2] * w[2]); };
   const mk = (kind, i, j) => ({ kind, i, j, lines: [], hash: new Map(), frag: 0, short: 0, dead: false });
@@ -374,11 +393,20 @@ export function makeOutline(Kc, dof, opts = {}) {
       case 'M': out[0] = x[2] - v0; out[1] = m[fam.i]; return others(fam.i, -1);
       case 'T1': trunc(false, false); out[0] = x[2] - v0; out[1] = TG.G; return TG.kap > 0 ? R.M : -1;
       case 'TB': quant(false); trunc(false, true); out[0] = TG.G; out[1] = Q.kh * TG.Gh + Q.ku * TG.Gu + Q.kv * TG.Gv; return TG.kap > 0 ? R.M : -1;
+      case 'TJ': quant(false); trunc(false, false); out[0] = TG.G; out[1] = Q.J; return TG.kap > 0 ? R.M : -1;
+      case 'R': {
+        const reg = fam.on === 'm' && fam.i === jX, mg = imageX(reg, fam.b);
+        if (!(mg > 0)) { out[0] = out[1] = NaN; return -1; }
+        out[0] = gPiece(region.pieces[fam.k], _X[0], _X[1], _X[2]);
+        if (fam.on === 'v') { out[1] = out[0]; out[0] = x[2] - v0; return Math.min(R.M, mg); }
+        if (fam.on === 'J') { quant(false); out[1] = Q.J; return Math.min(R.M, mg); }
+        out[1] = m[fam.i]; return Math.min(others(fam.i, -1), mg);
+      }
       case 'TC': trunc(fam.i === jX, false); out[0] = TG.G; out[1] = m[fam.i]; return TG.kap > 0 ? others(fam.i, -1) : -1;
       default: out[0] = x[0] - hSig; out[1] = x[2] - v0; return R.M;          // 'P'
     }
   }
-  const onExit = fam => ((fam.kind === 'B' || fam.kind === 'Dm' || fam.kind === 'M' || fam.kind === 'TC') && fam.i === jX) || (fam.kind === 'C' && fam.j === jX);
+  const onExit = fam => ((fam.kind === 'B' || fam.kind === 'Dm' || fam.kind === 'M' || fam.kind === 'TC' || (fam.kind === 'R' && fam.on === 'm')) && fam.i === jX) || (fam.kind === 'C' && fam.j === jX);
   // 牛顿 (两个方程三个未知数, 每步取最短的修正). 成功: S.x, S.t (切向), S.mg, S.E (单位晕点方向)
   const S = { x: new Float64Array(3), t: new Float64Array(3), E: new Float64Array(3), mg: 0, dg: false, tv: 1, tvP: Infinity };
   const _f = [0, 0], _fa = [0, 0], _fb = [0, 0], _xp = new Float64Array(3), D0 = [0, 0, 0], D1 = [0, 0, 0];
@@ -513,7 +541,7 @@ export function makeOutline(Kc, dof, opts = {}) {
     if (fam.dead) return;
     if (nEv > evMax) { timedOut = true; return; }
     ctr[0] = h; ctr[1] = u; ctr[2] = v;
-    if (!solve(fam, ctr, fam.kind !== 'P' && fam.kind !== 'T1' && fam.kind !== 'F' && fam.kind !== 'M') || !(S.mg >= MG)) return;
+    if (!solve(fam, ctr, fam.kind !== 'P' && fam.kind !== 'T1' && fam.kind !== 'F' && fam.kind !== 'M' && fam.kind !== 'R') || !(S.mg >= MG)) return;
     if (Math.abs(S.x[0] - h) > 1.5 * ch || Math.abs(S.x[1] - u) > 1.5 * cu || Math.abs(S.x[2] - v) > 1.5 * cv) return;
     if (nearTraced(fam, S.x, STEP)) return;
     // 解集该是一条线. 是一张面 (退化的边界面: 整张面的像缩成一条线, 两个方程在面上处处成立) 的话, 沿面内垂直于切向的方向挪一点,
@@ -524,7 +552,8 @@ export function makeOutline(Kc, dof, opts = {}) {
     // 一族里尽是追几步就断的碎线: 这条 "线" 上还有别的成立条件也恰好取等 (三个条件同时为零的退化线, 像缩成灯这一点) → 这族不再找
     if (fam.lines[fam.lines.length - 1].X.length < 36 && ++fam.short > 24) fam.dead = true;
   };
-  let gE = null, gBits = null, gSg = null, gF = null, gN = null, gNear = null;      // 网格上的 (E_x, E_z) (16 位定点): 截断边每换一次灯找种子用
+  let gE = null, gBits = null, gSg = null, gF = null, gN = null, gNear = null;
+  const cellsJ = [], cellsM = [];      // 二自由度: J / m_i 在其中变号的格子 (区域切线每换一次灯在这些格子里找种子)      // 网格上的 (E_x, E_z) (16 位定点): 截断边每换一次灯找种子用
   // 有效格点及其相邻一格 (三个方向各扩一格): 截断边只在这里找
   function nearValid(bits, vBit, NHg, NU, NV) {
     const n = NHg * NU * NV, A = new Uint8Array(n), B = new Uint8Array(n);
@@ -546,14 +575,14 @@ export function makeOutline(Kc, dof, opts = {}) {
       const NHg = 72, NU = 144, NV = 144, hN = a => -Math.PI / 2 + Math.PI * (a + 0.5) / NHg, bV = 3 + 2 * nF, bT = bV + 1;
       const bits = new Uint32Array(NHg * NU * NV);
       let mxJ = 0;
-      gE = new Int16Array(2 * NHg * NU * NV); gBits = bits; gN = [NHg, NU, NV];
+      gE = new Int16Array(3 * NHg * NU * NV); gBits = bits; gN = [NHg, NU, NV];
       for (let a = 0; a < NHg; a++) {
         Kc.setSun(hN(a));
         for (let b = 0; b < NU; b++) for (let c = 0; c < NV; c++) {
           Kc.chainD(TWO * b / NU, TWO * c / NV);
           let w = 0; const m = R.m;
           { let E = R.E, en = Math.hypot(E[0], E[1], E[2]); if (!(en > 0)) { E = R.Er; en = Math.hypot(E[0], E[1], E[2]); }
-            const o = 2 * ((a * NU + b) * NV + c); if (en > 0) { gE[o] = Math.round(32767 * E[0] / en); gE[o + 1] = Math.round(32767 * E[2] / en); } else gE[o] = -32768; }
+            const o = 3 * ((a * NU + b) * NV + c); if (en > 0) { gE[o] = Math.round(32767 * E[0] / en); gE[o + 1] = Math.round(32767 * E[1] / en); gE[o + 2] = Math.round(32767 * E[2] / en); } else gE[o] = -32768; }
           for (let i = 0; i < nF; i++) if (m[i] > 0) w |= 1 << (3 + i);
           if (R.M > 0) w |= 1 << bV;
           quant(false);
@@ -566,6 +595,7 @@ export function makeOutline(Kc, dof, opts = {}) {
       if (!(mxJ > 1e-8)) { degenerate = true; return; }
       gNear = nearValid(bits, 1 << bV, NHg, NU, NV);
       const cellH = Math.PI / NHg, cellU = TWO / NU, cellV = TWO / NV;
+      for (let i = 0; i < nF; i++) cellsM.push([]);
       for (let a = 0; a + 1 < NHg; a++) for (let b = 0; b < NU; b++) for (let c = 0; c < NV; c++) {
         const b1 = (b + 1) % NU, c1 = (c + 1) % NV;
         let orA = 0, andA = -1, orV = 0, andV = -1, nv = 0, orT = 0, andT = -1, nt = 0;
@@ -576,6 +606,9 @@ export function makeOutline(Kc, dof, opts = {}) {
           if (w >>> bT & 1) { orT |= w; andT &= w; nt++; }
         }
         const chA = orA & ~andA, chV = nv >= 2 ? orV & ~andV : 0, chT = nt >= 2 ? orT & ~andT : 0;
+        const cell = (a * NU + b) * NV + c;
+        if (chV & 1) cellsJ.push(cell);
+        if (nv >= 1 || gNear[cell]) for (let i = 0; i < nF; i++) if (chA & (1 << (3 + i))) cellsM[i].push(cell);
         const at = fam => tryAt(fam, hN(a) + cellH / 2, cellU * (b + 0.5), cellV * (c + 0.5), cellH, cellU, cellV);
         if ((chV & 7) === 7) at(fams[0]);
         for (let q = 1; q < nBaked; q++) {
@@ -588,7 +621,7 @@ export function makeOutline(Kc, dof, opts = {}) {
       // 一自由度: (h, u) 网格. 折叠线 = 有效格点间 Φ 变号; 末端点轨迹 = m_i 变号
       const NHg = 360, NU = 720, hN = a => -Math.PI / 2 + Math.PI * (a + 0.5) / NHg, cellH = Math.PI / NHg, cellU = TWO / NU;
       const bits = new Uint16Array(NHg * NU);
-      gE = new Int16Array(2 * NHg * NU); gBits = bits; gN = [NHg, NU, 1];
+      gE = new Int16Array(3 * NHg * NU); gBits = bits; gN = [NHg, NU, 1];
       let mxP = 0, mxU = 0;                // Φ 在整个有效区上只剩舍入噪声 (天球映射与转轴对易的退化光路) → 没有折叠线, 不追
       for (let a = 0; a < NHg; a++) {
         Kc.setSun(hN(a));
@@ -596,7 +629,7 @@ export function makeOutline(Kc, dof, opts = {}) {
           Kc.chainD(TWO * b / NU, v0);
           let w = 0; const m = R.m;
           { let E = R.E, en = Math.hypot(E[0], E[1], E[2]); if (!(en > 0)) { E = R.Er; en = Math.hypot(E[0], E[1], E[2]); }
-            const o = 2 * (a * NU + b); if (en > 0) { gE[o] = Math.round(32767 * E[0] / en); gE[o + 1] = Math.round(32767 * E[2] / en); } else gE[o] = -32768; }
+            const o = 3 * (a * NU + b); if (en > 0) { gE[o] = Math.round(32767 * E[0] / en); gE[o + 1] = Math.round(32767 * E[1] / en); gE[o + 2] = Math.round(32767 * E[2] / en); } else gE[o] = -32768; }
           for (let i = 0; i < nF; i++) if (m[i] > 0) w |= 1 << (2 + i);
           if (R.M > 0) { w |= 1; quant(false); if (Q.Pu > 0) w |= 2; const ap = Math.abs(Q.Pu); if (ap > mxP) mxP = ap; if (Q.nu > mxU) mxU = Q.nu; }
           bits[a * NU + b] = w;
@@ -636,16 +669,19 @@ export function makeOutline(Kc, dof, opts = {}) {
       for (let b = 0; b < N; b++) { Kc.chainD(cu * b, v0); if (R.M > 0) tryAt(fam, hSig, cu * b, v0, 1, cu, 1); }
     }
   }
-  // 截断边 (每换一次灯都重追). 被截断的那块在参数空间里可以很薄 (灯低时在 h 方向只有零点几度: 截断圆从晶体看过去几乎是侧对着的),
-  //   所以不在固定网格上看正负号, 而是逐列 (u, v) 沿 h 找 G < 0 的区间:
-  //   1) 预筛 (不走光路): 用存好的 E, 只让 h 在这一格里变 (G 对 h 的剧烈变化都在 κ = (sT − sin h)/E_z 里, E 本身变得慢), 每格 9 个点;
-  //   2) 对筛出的区间用真的光路把两头的根二分出来 (截断面上的点), 记下它有效与否、各成立条件的正负、折叠函数 k̃·∇G 的值;
-  //   3) 相邻两列的根比一比: 折叠函数变号 → 截断面上的折叠线 (TB) 的种子; 有效性不同 → 与那个成立条件面的交线 (TC) 的种子.
-  function lampTrunc(tauMax) {
-    qT = 1 / tauMax; sT = qT * Math.sin(hSig);
-    if (!gE || !(tauMax > 1.001) || !(tauMax < 1e6)) return;
+  // 截断边 (每换一次灯都重追; 离眼 ρm, 同引擎). 被截断的那块在参数空间里可以很薄 (只有无界的晕面才碰得到截断球: 远处的晶体看灯和看眼
+  //   几乎是同一个方向, 都挤在回射线 E ≈ −W 附近), 所以不在固定网格上看正负号, 而是逐列 (u, v) 沿 h 找 G < 0 的区间:
+  //   1) 预筛 (不走光路): 用存好的 E, 只让 h 在这一格里变 (G 对 h 的剧烈变化都在 κ = sin h/(aT − E_z) 里, E 本身变得慢), 每格 9 个点;
+  //   2) 对筛出的区间用真的光路把两头的根二分出来 (截断面上的点), 记下它有效与否、各成立条件的正负、J 与折叠函数 k̃·∇G 的值;
+  //   3) 相邻两列的根比一比: J 变号 → 截断面与焦散面的交线 (TJ); 有效性不同 → 与那个成立条件面的交线 (TC);
+  //      折叠函数变号 → 截断面上的折叠 (TB, 只在全画时: 它是整块体的轮廓, 不属于哪一张晕面).
+  function lampTrunc(rhoMax, want) {
+    rhoM = rhoMax; aT = Math.sin(hSig) / rhoMax; bT = 1 - 1 / (rhoMax * rhoMax);
+    if (!gE || !(rhoMax > 1.001) || !(rhoMax < 1e6)) return;
     const NHg = gN[0], NU = gN[1], NV = gN[2], nUV = NU * NV, dH = Math.PI / NHg, hN = a => -Math.PI / 2 + dH * (a + 0.5);
-    const q2 = qT * qT, I = 1 / 32767, cMax = -Math.sqrt(1 - q2) + 0.75 * dH, SUB = 8, sub = dH / SUB, cellU = TWO / NU, cellV = TWO / NV;
+    const I = 1 / 32767, cMax = -Math.sqrt(bT) + 0.75 * dH, SUB = 8, sub = dH / SUB, cellU = TWO / NU, cellV = TWO / NV;
+    // ρ = κ/|P|, |P| ≥ |1 − κ| ⟹ 像比 ρm 远只在 κ ∈ (kLo, kHi) 里可能; 也只在 W·E < −√bT 时可能 (ρ 沿大圆的最大值是 1/√(1 − (W·E)²))
+    const kLo = rhoMax / (1 + rhoMax), kHi = rhoMax / (rhoMax - 1);
     if (!gSg) { gSg = new Uint8Array(nUV); gF = new Float32Array(4 * nUV); }
     const open = gSg, st = gF; open.fill(0);                 // st[4k..]: 这一列当前区间的 hLo, hHi
     const runs = [];                                          // [列, hLo, hHi] …
@@ -654,16 +690,19 @@ export function makeOutline(Kc, dof, opts = {}) {
       const h0 = hN(a), sLo = Math.sin(h0 - dH / 2), sHi = Math.sin(h0 + dH / 2), chA = Math.cos(h0), shA = Math.sin(h0);
       for (let j = 0; j <= SUB; j++) { hp[j] = h0 + sub * (j - SUB / 2); sp[j] = Math.sin(hp[j]); cp[j] = Math.cos(hp[j]); }
       for (let k = 0, i = a * nUV; k < nUV; k++, i++) {
-        const ex = gE[2 * i], ez = gE[2 * i + 1];
+        const ex = gE[3 * i];
         let any = false;
-        if (gNear[i] && ez !== 0 && ex !== -32768) {
-          const Ex = ex * I, Ez = ez * I, s1 = sT - Ez * (1 - qT), s2 = sT - Ez * (1 + qT);       // |P| ≥ |1 − κ| ⟹ κ ∈ (1 − q, 1 + q)
-          if ((s1 > s2 ? s1 : s2) >= sLo && (s1 < s2 ? s1 : s2) <= sHi && chA * Ex + shA * Ez < cMax) {
-            for (let j = 0; j <= SUB; j++) {
-              const kap = (sT - sp[j]) / Ez;
-              if (!(kap > 0) || !(1 + 2 * kap * (cp[j] * Ex + sp[j] * Ez) + kap * kap - q2 < 0)) continue;
-              if (!open[k]) { open[k] = 1; st[4 * k] = hp[j]; }
-              st[4 * k + 1] = hp[j]; any = true;
+        if (gNear[i] && ex !== -32768) {
+          const Ex = ex * I, Ez = gE[3 * i + 2] * I, den = aT - Ez;
+          if (den !== 0 && chA * Ex + shA * Ez < cMax) {
+            const k1 = sLo / den, k2 = sHi / den;
+            if ((k1 > k2 ? k1 : k2) > kLo && (k1 < k2 ? k1 : k2) < kHi) {
+              for (let j = 0; j <= SUB; j++) {
+                const kap = sp[j] / den;
+                if (!(kap > 0) || !(1 + 2 * kap * (cp[j] * Ex + sp[j] * Ez) + bT * kap * kap < 0)) continue;
+                if (!open[k]) { open[k] = 1; st[4 * k] = hp[j]; }
+                st[4 * k + 1] = hp[j]; any = true;
+              }
             }
           }
         }
@@ -672,14 +711,17 @@ export function makeOutline(Kc, dof, opts = {}) {
     }
     for (let k = 0; k < nUV; k++) if (open[k]) runs.push(k, st[4 * k], st[4 * k + 1]);
     if (!runs.length) return;
+    const mkT = (kind, on, i) => { const f = mk(kind, i); f.on = on; fams.push(f); return f; };
     if (dof === 1) {
-      const fam = mk('T1'); fams.push(fam);
+      if (!want.T1) return;
+      const fam = mkT('T1', 'v');
       for (let r = 0; r < runs.length; r += 3) { const u = cellU * runs[r]; tryAt(fam, runs[r + 1], u, v0, dH, cellU, 1); tryAt(fam, runs[r + 2], u, v0, dH, cellU, 1); }
       return;
     }
-    const famB = mk('TB'), famC = []; fams.push(famB);
-    for (let i = 0; i < nF; i++) { const f = mk('TC', i); famC.push(f); fams.push(f); }
-    // 真的光路: G (κ ≤ 0 或出射不成立 → NaN)
+    const famB = want.TB ? mkT('TB', 'f') : null, famJ = want.TJ ? mkT('TJ', 'J') : null, famC = [];
+    for (let i = 0; i < nF; i++) famC.push(want.TC(i) ? mkT('TC', 'm', i) : null);
+    if (!famB && !famJ && !famC.some(f => f)) return;
+    // 真的光路: G (κ ≤ 0 → NaN)
     const Gat = (h, u, v) => { Kc.setSun(h); Kc.chainD(u, v); trunc(false, false); return TG.kap > 0 ? TG.G : NaN; };
     // 从预筛给的区间端点 hEnd 出发 (dir = −1: 下端, +1: 上端), 把 G = 0 的根夹出来
     const rootOf = (hEnd, dir, u, v) => {
@@ -691,9 +733,9 @@ export function makeOutline(Kc, dof, opts = {}) {
       if (!(hin === hin && hout === hout)) return null;
       for (let it = 0; it < 7; it++) { const hm = 0.5 * (hin + hout), g = Gat(hm, u, v); if (g < 0) hin = hm; else if (g >= 0) hout = hm; else return null; }
       const h = 0.5 * (hin + hout);
-      Kc.setSun(h); Kc.chainD(u, v); quant(false); trunc(false, true);
+      Kc.setSun(h); Kc.chainD(u, v); quant(false); trunc(false, !!famB);
       let mb = 0; for (let i = 0; i < nF; i++) if (R.m[i] > 0) mb |= 1 << i;
-      return { h, u, v, ok: R.M > 0, mb, f: Q.kh * TG.Gh + Q.ku * TG.Gu + Q.kv * TG.Gv };
+      return { h, u, v, ok: R.M > 0, mb, J: Q.J, f: famB ? Q.kh * TG.Gh + Q.ku * TG.Gu + Q.kv * TG.Gv : 0 };
     };
     const col = new Map();                                    // 列 → [{ hLo, hHi, lo, hi }]
     for (let r = 0; r < runs.length; r += 3) {
@@ -702,11 +744,12 @@ export function makeOutline(Kc, dof, opts = {}) {
       if (!run.lo && !run.hi) continue;
       let l = col.get(k); if (!l) col.set(k, l = []); l.push(run);
     }
-    const seedB = p => tryAt(famB, p.h, p.u, p.v, dH, cellU, cellV);
-    const seedC = (p, mask) => { for (let i = 0; i < nF; i++) if (mask & (1 << i)) tryAt(famC[i], p.h, p.u, p.v, dH, cellU, cellV); };
+    const seed = (fam, p) => tryAt(fam, p.h, p.u, p.v, dH, cellU, cellV);
+    const seedC = (p, mask) => { for (let i = 0; i < nF; i++) if ((mask & (1 << i)) && famC[i]) seed(famC[i], p); };
     const all = (1 << nF) - 1;
+    const both = (A, B) => { if (famB && A.f * B.f < 0) seed(famB, A); if (famJ && A.J * B.J < 0) seed(famJ, A); };
     const pair = (A, B) => {                                  // 两列里同一层的根
-      if (A && B) { if (A.ok && B.ok) { if (A.f * B.f < 0) seedB(A); } else if (A.ok !== B.ok) seedC(A.ok ? A : B, A.mb ^ B.mb); }
+      if (A && B) { if (A.ok && B.ok) both(A, B); else if (A.ok !== B.ok) seedC(A.ok ? A : B, A.mb ^ B.mb); }
       else if (A ? A.ok : B && B.ok) seedC(A || B, all);
     };
     for (const [k, list] of col) {
@@ -716,39 +759,149 @@ export function makeOutline(Kc, dof, opts = {}) {
         for (const kn of nb) {
           const ln = col.get(kn); let hit = false;
           if (ln) for (const B of ln) if (B.hLo <= A.hHi + dH && B.hHi >= A.hLo - dH) { hit = true; pair(A.lo, B.lo); pair(A.hi, B.hi); }
-          if (!hit && A.lo && A.hi && A.lo.ok && A.hi.ok && A.lo.f * A.hi.f < 0) seedB(A.lo);      // 上下两层在这里合拢
+          if (!hit && A.lo && A.hi && A.lo.ok && A.hi.ok) both(A.lo, A.hi);      // 上下两层在这里合拢
         }
       }
     }
   }
-  /** 换灯: Σ = 从眼睛看灯的仰角 (弧度), tauMax = 灯到晶体的最大距离 / 灯距 */
-  function lamp(Sig, tauMax) {
+  // 区域切线 (每换一次灯都重追): 晕面与区域第 k 块面 g_k = 0 的交线, 两个像各追一支 (b = 0, 1).
+  //   种子: 一自由度扫整张 (h, u) 网格; 二自由度只在焦散面 / 选中的边界面穿过的格子里 (bake 记下的 cellsJ / cellsM) 看 g_k 变号.
+  //   格点上的 E 取存好的 16 位定点值 (够找种子; 线本身由牛顿解到机器精度)
+  function lampRegion(want) {
+    if (!region || !gE) return;
+    const NHg = gN[0], NU = gN[1], NV = gN[2], dH = Math.PI / NHg, hN = a => -Math.PI / 2 + dH * (a + 0.5), I = 1 / 32767;
+    const cellU = TWO / NU, cellV = TWO / NV, ks = region.mode === 'surf' ? [0] : region.pieces.map((_, k) => k), nK = ks.length, nC = 2 * nK;
+    const wv = new Float64Array(2 * WREC + 1);
+    // 格点 i (h 在第 a 行) 的两个像在各块面上的 g → out[b·nK + t] (没有这个像: NaN)
+    const gAt = (i, a, out) => {
+      const ex = gE[3 * i];
+      if (ex === -32768) { out.fill(NaN); return; }
+      const Ex = ex * I, Ey = gE[3 * i + 1] * I, Ez = gE[3 * i + 2] * I, en = Math.hypot(Ex, Ey, Ez), h = hN(a);
+      warpPt(Math.cos(h), Math.sin(h), Ex / en, Ey / en, Ez / en, sinSig, Infinity, wv, 0);
+      for (let b = 0; b < 2; b++) {
+        const q = WREC * b, ok = wv[q] > 0, r = wv[q + 5];
+        for (let t = 0; t < nK; t++) out[b * nK + t] = ok ? gPiece(region.pieces[ks[t]], r * wv[q + 1], r * wv[q + 2], r * wv[q + 3]) : NaN;
+      }
+    };
+    const famOf = new Map();
+    const fam = (k, b, on, i) => {
+      const key = k + '|' + b + '|' + on + '|' + (i ?? '');
+      let f = famOf.get(key);
+      if (!f) { f = mk('R', i); f.k = k; f.b = b; f.on = on; famOf.set(key, f); fams.push(f); }
+      return f;
+    };
+    const tmp = new Float64Array(nC);
+    if (dof === 1) {
+      if (!want.R1) return;
+      const nG = NHg * NU, G = new Float32Array(nC * nG);
+      for (let a = 0; a < NHg; a++) for (let b = 0; b < NU; b++) {
+        const i = a * NU + b;
+        if (!gNear[i]) { G.fill(NaN, nC * i, nC * i + nC); continue; }
+        gAt(i, a, tmp); G.set(tmp, nC * i);
+      }
+      for (let a = 0; a + 1 < NHg; a++) for (let b = 0; b < NU; b++) {
+        const b1 = (b + 1) % NU, c0 = nC * (a * NU + b), c1 = nC * (a * NU + b1), c2 = nC * ((a + 1) * NU + b), c3 = nC * ((a + 1) * NU + b1);
+        for (let t = 0; t < nC; t++) {
+          let pos = 0, neg = 0;
+          for (const c of [c0, c1, c2, c3]) { const g = G[c + t]; if (g > 0) pos++; else if (g <= 0) neg++; }
+          if (pos && neg) tryAt(fam(ks[t % nK], (t / nK) | 0, 'v'), hN(a) + dH / 2, cellU * (b + 0.5), v0, dH, cellU, 1);
+        }
+      }
+      return;
+    }
+    const vals = new Float64Array(8 * nC);
+    const seedCells = (list, on, i) => {
+      for (const cell of list) {
+        const a = Math.floor(cell / (NU * NV)), b = Math.floor(cell / NV) % NU, c = cell % NV;
+        if (a + 1 >= NHg) continue;
+        const b1 = (b + 1) % NU, c1 = (c + 1) % NV;
+        for (let q = 0; q < 8; q++) { const ia = a + (q & 1); gAt((ia * NU + (q & 2 ? b1 : b)) * NV + (q & 4 ? c1 : c), ia, tmp); vals.set(tmp, q * nC); }
+        for (let t = 0; t < nC; t++) {
+          let pos = 0, neg = 0;
+          for (let q = 0; q < 8; q++) { const g = vals[q * nC + t]; if (g > 0) pos++; else if (g <= 0) neg++; }
+          if (pos && neg) tryAt(fam(ks[t % nK], (t / nK) | 0, on, i), hN(a) + dH / 2, cellU * (b + 0.5), cellV * (c + 0.5), dH, cellU, cellV);
+        }
+      }
+    };
+    if (want.RJ) seedCells(cellsJ, 'J');
+    for (let i = 0; i < nF; i++) if (want.RC(i)) seedCells(cellsM[i], 'm', i);
+  }
+  // 点 (眼为原点, 灯距为 1) 在区域里的余量 (> 0 在里面). 面区域只看边界块; skip = 线自己所在的那块
+  function regionMargin(x, y, z, skip) {
+    let mg = Infinity;
+    for (let k = region.mode === 'surf' ? 1 : 0; k < region.pieces.length; k++) {
+      if (k === skip) continue;
+      const g = -gPiece(region.pieces[k], x, y, z);
+      if (g < mg) mg = g;
+    }
+    return mg;
+  }
+  /**
+   * 换灯. Sig = 从眼睛看灯的仰角 (弧度); o = { rhoMax, surf, region, par }:
+   *   rhoMax  眼到晶体的最大距离 / 灯距 (同引擎的截断; 不给 = 不截断)
+   *   surf    'all' 全画 (默认, 测试用) | 'caustic' 焦散面 | i 第 i 个成立条件的边界面 | 'none' 只要降秩线 A.
+   *           二自由度只出这张晕面的线: 焦散面 = A + 它被截断 / 区域切出的边; 边界面 i = B_i + C_ij + 它的截断 / 区域边 (A 总出)
+   *   region  { mode: 'vol' | 'surf', pieces } (region.js relPieces: 眼为原点、灯距为单位)
+   *   par     要不要 h = Σ 上的线 (D / P; 引擎的平行光弧已经画了, 网页里不要)
+   * 返回 [{ cls, i, j, k, b, on, dir: Float32Array, rho: Float32Array }]
+   */
+  function lamp(Sig, o = {}) {
+    if (typeof o === 'number') o = { rhoMax: o };
     bake();
     if (degenerate) return [];
-    hSig = Sig;
+    hSig = Sig; sinSig = Math.sin(Sig);
+    region = o.region && o.region.pieces && o.region.pieces.length ? o.region : null;
+    const surf = o.surf ?? 'all', all = surf === 'all', onSurf = !!(region && region.mode === 'surf');
+    const rhoMax = o.rhoMax > 0 ? o.rhoMax : Infinity;
+    const want = {
+      TB: all && !onSurf, TJ: (all || surf === 'caustic') && !onSurf, TC: i => (all || surf === i) && !onSurf, T1: !onSurf,
+      RJ: all || surf === 'caustic', RC: i => all || surf === i, R1: true,
+    };
     if (!lamped) { bakeOut = timedOut; lamped = true; }
     timedOut = bakeOut;
     evMax = nEv + (opts.lampEv || 2.5e6);        // 正常 0.02–0.7 百万次
-    const sinS = Math.sin(Sig), out = [], xm = new Float64Array(3);
-    lampParallel();
-    lampTrunc(tauMax);
+    const sinS = sinSig, out = [], xm = new Float64Array(3);
+    fams.length = nBaked;
+    if (o.par ?? all) lampParallel();
+    if (Number.isFinite(rhoMax)) lampTrunc(rhoMax, want);
+    lampRegion(want);
+    const keepBaked = fam => {
+      if (onSurf) return false;                  // 面区域: 与灯无关的线只在面上留下几个点
+      if (dof === 1 || all || fam.kind === 'A') return true;
+      if (fam.kind === 'B') return surf === fam.i;
+      return surf === fam.i || surf === fam.j;   // C
+    };
     let nRef = 0;
-    for (const fam of fams) {
-      const flat = fam.kind === 'DJ' || fam.kind === 'Dm' || fam.kind === 'P', isT = fam.kind[0] === 'T';
+    for (let fi = 0; fi < fams.length; fi++) {
+      const fam = fams[fi];
+      if (fi < nBaked && !keepBaked(fam)) continue;
+      const flat = fam.kind === 'DJ' || fam.kind === 'Dm' || fam.kind === 'P', isT = fam.kind[0] === 'T', isR = fam.kind === 'R';
       const wr = (h, E0, E1, E2) => {
         const w = new Float64Array(2 * WREC + 1);
         if (flat) { w[0] = 1; w[1] = E0; w[2] = E1; w[3] = E2; w[5] = 0; w[WREC] = -1; }
-        else if (isT) {      // 截断边上的像: κ 已知 (一次式), 只有一个
-          const ch = Math.cos(h), sh = Math.sin(h), kap = (sT - sh) / E2, Px = ch + kap * E0, Py = kap * E1, r = Math.hypot(Px, Py);
+        else if (isT) {      // 截断边上的像: κ 已知 (一次式), 只有一个, 离眼正好 ρm
+          const ch = Math.cos(h), sh = Math.sin(h), kap = sh / (aT - E2), Px = ch + kap * E0, Py = kap * E1, r = Math.hypot(Px, Py);
           w[0] = w[WREC] = -1;
-          if (kap > 0 && r > 1e-12) { const cb = Px / r, sb = Py / r; w[0] = 1; w[1] = E0 * cb + E1 * sb; w[2] = -E0 * sb + E1 * cb; w[3] = E2; w[5] = kap * tauMax; }
+          if (kap > 0 && r > 1e-12) { const cb = Px / r, sb = Py / r; w[0] = 1; w[1] = E0 * cb + E1 * sb; w[2] = -E0 * sb + E1 * cb; w[3] = E2; w[5] = rhoMax; }
         }
-        else { const ch = Math.cos(h), sh = Math.sin(h); warpPt(ch, sh, E0, E1, E2, sinS, tauMax, w, 0); w[2 * WREC] = imgClass(ch, sh, E0, E2, sinS); }
+        else {
+          const ch = Math.cos(h), sh = Math.sin(h);
+          warpPt(ch, sh, E0, E1, E2, sinS, Infinity, w, 0); w[2 * WREC] = imgClass(ch, sh, E0, E2, sinS);
+          if (isR) w[WREC * (1 - fam.b)] = -1;          // 区域切线只在它那一支的像上
+        }
+        // 截断 (离眼 ρm) 与区域: 不在里面的像算没有 (进出处由下面的 rec 二分到边上)
+        for (let b = 0; b < 2; b++) {
+          const q = WREC * b;
+          if (!(w[q] > 0)) continue;
+          const r = w[q + 5];
+          if (!isT) w[q] = Math.min(w[q], rhoMax - r);
+          if (region && w[q] > 0) { const mg = regionMargin(r * w[q + 1], r * w[q + 2], r * w[q + 3], isR ? fam.k : -1); if (mg < w[q]) w[q] = mg; }
+        }
         return w;
       };
       for (const l of fam.lines) {
         const run = [[], []], rho = [[], []];
-        const flush = b => { if (run[b].length >= 6) out.push({ cls: fam.kind[0], i: fam.i, j: fam.j, dir: Float32Array.from(run[b]), rho: Float32Array.from(rho[b]) }); run[b] = []; rho[b] = []; };
+        const flush = b => { if (run[b].length >= 6) out.push({ cls: fam.kind[0], i: fam.i, j: fam.j, k: fam.k, b: fam.b, on: fam.on, dir: Float32Array.from(run[b]), rho: Float32Array.from(rho[b]) }); run[b] = []; rho[b] = []; };
         const put = w => { for (let b = 0; b < 2; b++) { const o = WREC * b; if (w[o] > 0) { run[b].push(w[o + 1], w[o + 2], w[o + 3]); rho[b].push(w[o + 5]); } else flush(b); } };
         // 相邻两点: 同一支的两个像在天空里离得远、一个有像一个没有、或一个在值域下面一个在上面 → 在线上取中点 (牛顿投回) 再分
         const rec = (xa, wa, xb, wb, depth) => {

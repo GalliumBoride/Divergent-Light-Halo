@@ -273,7 +273,11 @@ export class Scene3D {
       for (const m of S.meshes || []) use(`M${oid(m.pos)}|${m.cols ? oid(m.cols) : m.col}`, () => this._mesh(m, mir));
       for (const ln of S.lines) {
         if (ln.skyOnly) continue;
-        use(`L${ln.segs.map(oid).join(',')}|${ln.segCols ? oid(ln.segCols) : ln.col}|${ln.width}|${ln.dash ? 1 : 0}|${ln.alpha}|${this.span}`, () => this._line(ln));
+        use(`L${ln.segs.map(oid).join(',')}|${ln.segCols ? oid(ln.segCols) : ln.col}|${ln.width}|${ln.dash ? 1 : 0}|${ln.alpha}|${this.span}|${ln.noMirror ? 1 : 0}`, () => {
+          const o = this._line(ln);
+          if (o && ln.noMirror) o.userData.mirror = false;          // 冰晶区域的轮廓: 区域本身不跟着左右镜像
+          return o;
+        });
       }
       for (const mk of S.marks) {
         if (mk.skyOnly) continue;
@@ -281,6 +285,7 @@ export class Scene3D {
       }
       if (S.cone) { const g = use(`cone${S.cone.h}|${S.cone.R}|${this.lamp}`, () => this._cone(S.cone)); if (g) g.userData.fill.opacity = S.cone.alpha; }
       if (S.shell && S.shell.sphere) { const g = use(`shell${S.shell.r}|${this.eye}`, () => this._shell(S.shell)); if (g) g.userData.fill.opacity = S.shell.alpha; }
+      if (S.region && S.region.tris.length) { const g = use(`region${S.region.key}`, () => this._region(S.region)); if (g) g.userData.fill.opacity = S.region.alpha; }
     }
     for (const obj of old.values()) if (obj) { this.content.remove(obj); this._dispose(obj); }
     this.dirty = true;
@@ -428,6 +433,17 @@ export class Scene3D {
     for (let i = 0; i <= seg; i++) { const ph = 2 * Math.PI * i / seg; rim.push(L[0] + sA * Math.cos(ph) * R, L[1] + sA * Math.sin(ph) * R, L[2] - cA * R); }
     const rg = new LineSegmentsGeometry(); rg.setPositions(segPositions([new Float32Array(rim)]));
     grp.add(new LineSegments2(rg, this._lineMat([214, 130, 20], 1.2, { alpha: 0.8 })));
+    return grp;
+  }
+
+  // 冰晶的有效区域 (engine/region.js regionGeometry 的三角形): 半透明, 不写深度; 轮廓线由显示列表另画
+  _region(rg) {
+    const grp = new THREE.Group();
+    grp.userData.mirror = false;
+    grp.userData.fill = new THREE.MeshBasicMaterial({ color: 0x5c6caa, transparent: true, opacity: rg.alpha, side: THREE.DoubleSide, depthWrite: false });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(rg.tris, 3));
+    grp.add(new THREE.Mesh(g, grp.userData.fill));
     return grp;
   }
 
