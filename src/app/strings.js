@@ -108,6 +108,8 @@ export default {
   'region.exact': ['闭式解出的{what} {n} 条 (天空与三维).', '{n} {what} lines solved in closed form (sky and 3-D).'],
   'region.whatRim': ['外缘', 'rim'], 'region.whatSec': ['截面', 'cross-section'],
   'region.meshSec': ['这条光路没有闭式截面 (降自由度或还在算), 截面由晕面网格求交得到.', 'No closed-form section for this path (reduced degree of freedom, or still computing); the section comes from the surface mesh.'],
+  'region.rank1': ['这条光路在这种取向下降为一自由度, 没有闭式的切边; 三维里的切口按晕面网格裁出来.', 'This path drops to one degree of freedom in this orientation, so there are no closed-form cut edges; in 3D the cut is taken from the surface mesh.'],
+  'region.refCut': ['眼睛或灯附近的切边可能没找全: 区域的面经过眼睛或灯附近时 (比如以灯为顶点的光锥), 那里要细分的地方太多, 只做了一部分. 三维里的切口照常按网格裁.', 'Cut edges close to the eye or the lamp may be incomplete: when the region\'s surface passes near the eye or the lamp (a light cone with its tip at the lamp, say), too many cells there need refining and only some were done. The 3D cut still follows the mesh.'],
   'region.mirrorWarn': ['⚠ 区域不关于灯–眼竖直面左右对称, 「左右镜像补全」补出的那一半是按镜像的区域裁的, 不对; 建议关掉镜像.', '⚠ The region is not left–right symmetric about the lamp–eye vertical plane, so the half added by "mirror fill-in" is cut by the mirrored region and is wrong; turn mirroring off.'],
   'region.eyeIn': ['眼睛在区域里面.', 'The eye is inside the region.'],
   'probe.shell': ['发散度球壳', 'Divergency shell'], 'probe.radius': ['半径 r', 'Radius r'], 'probe.sphere': ['球面', 'Sphere'],

@@ -1065,7 +1065,7 @@ function surfIndexOf(name, nF) {
 }
 // 把显示列表裁到区域里 (体积) / 换成截面 (面). 闭式的线 (noClip) 已经在 Worker 里裁好; 平行光弧 (atEye) 是贴在眼前的晶体, 看眼在不在区域里
 function applyRegion(dl, rc, E) {
-  if (!_clip || _clip.reg !== rc) _clip = makeClipper(rc);
+  if (!_clip || _clip.reg !== rc) _clip = makeClipper(rc, 2e-3 * baseline());
   const cl = _clip, surf = rc.mode === 'surf';
   const eyeIn = cl.inside(E[0], E[1], E[2]) && (!surf || Math.abs(cl.f0(E[0], E[1], E[2])) < 1e-9);
   if (!surf) {
@@ -1665,10 +1665,12 @@ function renderRegion() {
   if (Rg.on && rc) {
     st = t('region.coords') + '\n' + t(rc.mode === 'surf' ? 'region.statSurf' : 'region.statVol');
     if (RK) {
-      let n = 0, miss = 0;
-      RK.paths.forEach(o => { if (!o) return; const k = o.lines.filter(l => l.cls === 'R').length; n += k; if (rc.mode === 'surf' && !k) miss++; });
+      let n = 0, miss = 0, rank1 = 0, cut = 0;
+      RK.paths.forEach(o => { if (!o) return; const k = o.lines.filter(l => l.cls === 'R').length; n += k; if (rc.mode === 'surf' && !k) miss++; if (o.note === 'rank1') rank1++; if (o.note === 'refcut') cut++; });
       st += '\n' + t('region.exact', { n, what: t(rc.mode === 'surf' ? 'region.whatSec' : 'region.whatRim') });
-      if (miss) st += '\n' + t('region.meshSec');
+      if (rank1) st += '\n' + t('region.rank1');
+      if (cut) st += '\n' + t('region.refCut');
+      if (miss && !rank1) st += '\n' + t('region.meshSec');
     }
     const { E } = scene();
     if (makeClipper(rc).inside(E[0], E[1], E[2]) && rc.mode === 'vol') st += '\n' + t('region.eyeIn');

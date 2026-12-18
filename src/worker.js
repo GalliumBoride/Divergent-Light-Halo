@@ -116,7 +116,7 @@ const RUN = {
       for (let i = 0; i < n; i++) { const r = D * l.rho[i]; p[3 * i] = r * l.dir[3 * i]; p[3 * i + 1] = r * l.dir[3 * i + 1]; p[3 * i + 2] = a.eye + r * l.dir[3 * i + 2]; }
       return { cls: l.cls, i: l.i, j: l.j, k: l.k, on: l.on, p, d: l.dir };
     });
-    return { lines, nF: a.fp.length, dof, ms: Date.now() - t0, fresh, note: O.degenerate ? 'rank1' : O.timedOut ? 'timeout' : '' };
+    return { lines, nF: a.fp.length, dof, ms: Date.now() - t0, fresh, note: O.degenerate ? 'rank1' : O.timedOut ? 'timeout' : O.refCut ? 'refcut' : '' };
   },
 
   coneH: a => lightConeH(a.fp, a.el, a.dist, a.eye, a.n, a.nH, a.nA, a.maxD, a.zeta, a.theta, a.from, a.to),

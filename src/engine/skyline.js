@@ -500,13 +500,28 @@ export function makeOutline(Kc, dof, opts = {}) {
     return false;
   }
   // 从一个种子沿切向一步步走 (预测 → 牛顿校正), 两个方向; 出定义域就把步长对半减, 逼到边上为止
+  // 区域切线在三维里的点 (evalF 刚算过的那个像)
+  const img3 = (fam, x, o) => { evalF(fam, x, false, _o3); o[0] = _X[0]; o[1] = _X[1]; o[2] = _X[2]; return o; };
+  const _o3 = new Float64Array(2);
   function trace(fam, seed, seedT, seedE) {
     const HMAX = 89.9 * DEG, parts = [];
     let closed = false;
+    // 区域切线也在三维里看: 焦散面 (二自由度 J = 0) 在参数空间里跨过自己的折痕 (晕面的尖棱) 时, 三维的像沿原路折回来,
+    //   参数空间里却一直往前走 —— 只看参数会在同一段弧上来回描几百遍. 三维里回到种子 (不管走向) 就算走完了: 停下, 也不往另一头追,
+    //   但不连回种子 (只是路过种子旁边的话, 连回去会画出一条弦). 种子贴着眼睛时不算 (所有的线都收向眼睛, 路过眼睛不是绕回来).
+    //   只对二自由度的面: 一自由度的晕面在尖棱处也折回, 线过尖棱掉头后贴着来路走, 会被误判成绕回来 (参数空间里的闭合够用;
+    //   板晶 1-3-2 小球切出十几米长的线是真的: 那一带晕面被拉得很长, 逐点验过);
+    //   掉头就停不行: 晕面上有 "捏点", 参数走一段像停在一点不动, 过了捏点线还要接着走
+    const isR = fam.kind === 'R' && fam.on !== 'v', s3 = isR ? img3(fam, seed, [0, 0, 0]) : null, p3 = [0, 0, 0], c3 = [0, 0, 0], s3n = isR ? Math.hypot(s3[0], s3[1], s3[2]) : 0;
+    //   判据: 这一步 (三维里的一段) 从种子旁边擦过 (步长取得粗, 落点未必刚好在种子上), 而且与种子处第一步的走向平行 (正反都算;
+    //   晕面在三维里自己穿过自己的地方, 线路过种子但走向不同, 那不算)
+    let back3 = false, t3ok = false;
+    const t3 = [0, 0, 0];
     for (const dir of [1, -1]) {
       if (closed) break;
       const X = [], Es = [];
       let x = [seed[0], seed[1], seed[2]], t = [seedT[0] * dir, seedT[1] * dir, seedT[2] * dir], ds = STEP;
+      if (isR) { p3[0] = s3[0]; p3[1] = s3[1]; p3[2] = s3[2]; }
       for (let step = 0; step < 8000; step++) {
         const xp = [x[0] + ds * t[0], x[1] + ds * t[1], x[2] + ds * t[2]];
         let ok = Math.abs(xp[0]) < HMAX && solve(fam, xp) && S.mg >= MG;
@@ -521,6 +536,17 @@ export function makeOutline(Kc, dof, opts = {}) {
         X.push(x[0], x[1], x[2]); Es.push(S.E[0], S.E[1], S.E[2]); hput(fam, x);
         // 回到种子: 离得近, 而且走向相同 (细长的闭合线上, 对边离种子也很近, 但走向相反 —— 那不算)
         if (step > 6 && Math.hypot(x[0] - seed[0], pd(x[1] - seed[1]), pd(x[2] - seed[2])) < 0.75 * ds && (t[0] * seedT[0] + t[1] * seedT[1] + t[2] * seedT[2]) * dir > 0.5) { closed = true; break; }
+        if (isR) {
+          img3(fam, x, c3);
+          const sx = c3[0] - p3[0], sy = c3[1] - p3[1], sz = c3[2] - p3[2], st = Math.hypot(sx, sy, sz);
+          if (st > 0 && !t3ok) { t3[0] = sx / st; t3[1] = sy / st; t3[2] = sz / st; t3ok = true; }
+          if (X.length > 18 && st > 0 && t3ok) {
+            const ax = s3[0] - p3[0], ay = s3[1] - p3[1], az = s3[2] - p3[2], u = Math.max(0, Math.min(1, (ax * sx + ay * sy + az * sz) / (st * st)));
+            const d = Math.hypot(ax - u * sx, ay - u * sy, az - u * sz);
+            if (d < 0.15 * st && d < 0.3 * s3n && Math.abs(sx * t3[0] + sy * t3[1] + sz * t3[2]) > 0.8 * st) { closed = back3 = true; break; }
+          }
+          p3[0] = c3[0]; p3[1] = c3[1]; p3[2] = c3[2];
+        }
         ds = Math.min(STEP, ds * 2);
       }
       parts.push({ X, Es });
@@ -530,27 +556,30 @@ export function makeOutline(Kc, dof, opts = {}) {
     X.push(seed[0], seed[1], seed[2]); Es.push(seedE[0], seedE[1], seedE[2]); hput(fam, seed);
     for (const q of parts[0].X) X.push(q);
     for (const q of parts[0].Es) Es.push(q);
-    if (closed) { X.push(X[0], X[1], X[2]); Es.push(Es[0], Es[1], Es[2]); }
+    if (closed && !back3) { X.push(X[0], X[1], X[2]); Es.push(Es[0], Es[1], Es[2]); }
     fam.lines.push({ X: Float64Array.from(X), E: Float64Array.from(Es), closed });
   }
   const usesPhi = fam => fam.kind === 'A' || fam.kind === 'B' || fam.kind === 'TB';
   const ctr = new Float64Array(3), MG = -1e-12;      // 余量的容差: 线上另一个成立条件也恰好取等时 (三个条件同时为零), 它的值是 ±1e-17 的舍入噪声, 不该把线切碎
   let timedOut = false, bakeOut = false;      // 超出工作量上限 (线可能不全): 只算一次的那部分 / 这一次换灯
   // 格心出发解一次; 解没跑出这一格太远、又不在已追过的线上 → 追
+  // 返回 false: 牛顿没收敛或跑出了格子 (种子不好, 细分了再试也许能找到); true: 找到了 / 已经追过 / 解在定义域外 / 这族不要
   const tryAt = (fam, h, u, v, ch, cu, cv) => {
-    if (fam.dead) return;
-    if (nEv > evMax) { timedOut = true; return; }
+    if (fam.dead) return true;
+    if (nEv > evMax) { timedOut = true; return true; }
     ctr[0] = h; ctr[1] = u; ctr[2] = v;
-    if (!solve(fam, ctr, fam.kind !== 'P' && fam.kind !== 'T1' && fam.kind !== 'F' && fam.kind !== 'M' && fam.kind !== 'R') || !(S.mg >= MG)) return;
-    if (Math.abs(S.x[0] - h) > 1.5 * ch || Math.abs(S.x[1] - u) > 1.5 * cu || Math.abs(S.x[2] - v) > 1.5 * cv) return;
-    if (nearTraced(fam, S.x, STEP)) return;
+    if (!solve(fam, ctr, fam.kind !== 'P' && fam.kind !== 'T1' && fam.kind !== 'F' && fam.kind !== 'M' && fam.kind !== 'R')) return false;
+    if (Math.abs(S.x[0] - h) > 1.5 * ch || Math.abs(S.x[1] - u) > 1.5 * cu || Math.abs(S.x[2] - v) > 1.5 * cv) return false;
+    if (!(S.mg >= MG)) return true;
+    if (nearTraced(fam, S.x, STEP)) return true;
     // 解集该是一条线. 是一张面 (退化的边界面: 整张面的像缩成一条线, 两个方程在面上处处成立) 的话, 沿面内垂直于切向的方向挪一点,
     //   投回第一个方程, 第二个方程仍然是零 —— 这种 "线" 追起来满面乱走, 不要
-    if (usesPhi(fam) && S.tv < 1e-8) { if (S.tvP < 1e-14 && ++fam.frag > 2) fam.dead = true; return; }
-    if (S.dg) { if (++fam.frag > 2) fam.dead = true; return; }
+    if (usesPhi(fam) && S.tv < 1e-8) { if (S.tvP < 1e-14 && ++fam.frag > 2) fam.dead = true; return true; }
+    if (S.dg) { if (++fam.frag > 2) fam.dead = true; return true; }
     trace(fam, [S.x[0], S.x[1], S.x[2]], [S.t[0], S.t[1], S.t[2]], [S.E[0], S.E[1], S.E[2]]);
     // 一族里尽是追几步就断的碎线: 这条 "线" 上还有别的成立条件也恰好取等 (三个条件同时为零的退化线, 像缩成灯这一点) → 这族不再找
     if (fam.lines[fam.lines.length - 1].X.length < 36 && ++fam.short > 24) fam.dead = true;
+    return true;
   };
   let gE = null, gBits = null, gSg = null, gF = null, gN = null, gNear = null;
   const cellsJ = [], cellsM = [];      // 二自由度: J / m_i 在其中变号的格子 (区域切线每换一次灯在这些格子里找种子)      // 网格上的 (E_x, E_z) (16 位定点): 截断边每换一次灯找种子用
@@ -767,21 +796,43 @@ export function makeOutline(Kc, dof, opts = {}) {
   // 区域切线 (每换一次灯都重追): 晕面与区域第 k 块面 g_k = 0 的交线, 两个像各追一支 (b = 0, 1).
   //   种子: 一自由度扫整张 (h, u) 网格; 二自由度只在焦散面 / 选中的边界面穿过的格子里 (bake 记下的 cellsJ / cellsM) 看 g_k 变号.
   //   格点上的 E 取存好的 16 位定点值 (够找种子; 线本身由牛顿解到机器精度)
-  function lampRegion(want) {
+  let regBuf = null, refCut = false;          // refCut: 细分的次数用完了, 还有格子没细分 (多半在眼睛旁边)
+  function lampRegion(want, tauMax) {
     if (!region || !gE) return;
+    const Lx = Math.cos(hSig), Lz = Math.sin(hSig), tM = tauMax > 0 ? tauMax : Infinity;
     const NHg = gN[0], NU = gN[1], NV = gN[2], dH = Math.PI / NHg, hN = a => -Math.PI / 2 + dH * (a + 0.5), I = 1 / 32767;
     const cellU = TWO / NU, cellV = TWO / NV, ks = region.mode === 'surf' ? [0] : region.pieces.map((_, k) => k), nK = ks.length, nC = 2 * nK;
+    const kF = region.mode === 'surf' ? 1 : 0, nP = region.pieces.length, NO = nC + 2;
     const wv = new Float64Array(2 * WREC + 1);
-    // 格点 i (h 在第 a 行) 的两个像在各块面上的 g → out[b·nK + t] (没有这个像: NaN)
-    const gAt = (i, a, out) => {
-      const ex = gE[3 * i];
-      if (ex === -32768) { out.fill(NaN); return; }
-      const Ex = ex * I, Ey = gE[3 * i + 1] * I, Ez = gE[3 * i + 2] * I, en = Math.hypot(Ex, Ey, Ez), h = hN(a);
-      warpPt(Math.cos(h), Math.sin(h), Ex / en, Ey / en, Ez / en, sinSig, Infinity, wv, 0);
+    // 一个方向 E (太阳高度 h) 的两个像 → out[o + b·nK + t] = 第 t 块面上的 g, out[o + nC + b] = 区域的 f (各块的 max; 面区域只看边界块),
+    //   X[ox + 3b ..] = 像的三维位置 (眼为原点, 灯距为 1). 没有这个像: NaN
+    const imgG = (h, Ex, Ey, Ez, out, X, o, ox) => {
+      warpPt(Math.cos(h), Math.sin(h), Ex, Ey, Ez, sinSig, Infinity, wv, 0);
       for (let b = 0; b < 2; b++) {
-        const q = WREC * b, ok = wv[q] > 0, r = wv[q + 5];
-        for (let t = 0; t < nK; t++) out[b * nK + t] = ok ? gPiece(region.pieces[ks[t]], r * wv[q + 1], r * wv[q + 2], r * wv[q + 3]) : NaN;
+        const q = WREC * b, ok = wv[q] > 0, r = wv[q + 5], x = r * wv[q + 1], y = r * wv[q + 2], z = r * wv[q + 3];
+        X[ox + 3 * b] = ok ? x : NaN; X[ox + 3 * b + 1] = ok ? y : NaN; X[ox + 3 * b + 2] = ok ? z : NaN;
+        for (let t = 0; t < nK; t++) out[o + b * nK + t] = ok ? gPiece(region.pieces[ks[t]], x, y, z) : NaN;
+        let f = -Infinity;
+        if (ok) for (let k = kF; k < nP; k++) { const g = gPiece(region.pieces[k], x, y, z); if (g > f) f = g; }
+        out[o + nC + b] = ok ? f : NaN;
       }
+    };
+    const none = (out, X, o, ox) => { out.fill(NaN, o, o + NO); X.fill(NaN, ox, ox + 6); };
+    // 格点 i (h 在第 a 行): 用烘好的方向
+    const gAt = (i, a, out, X, o, ox) => {
+      const ex = gE[3 * i];
+      if (ex === -32768) { none(out, X, o, ox); return; }
+      const Ex = ex * I, Ey = gE[3 * i + 1] * I, Ez = gE[3 * i + 2] * I, en = Math.hypot(Ex, Ey, Ez);
+      imgG(hN(a), Ex / en, Ey / en, Ez / en, out, X, o, ox);
+    };
+    // 任意 (h, u, v): 直接走光路 (细分格子用)
+    const gDirect = (h, u, v, out, X, o, ox) => {
+      nEv++;
+      Kc.setSun(h); Kc.chainD(u, v);
+      let E = R.E, en = Math.hypot(E[0], E[1], E[2]);
+      if (!(en > 0)) { E = R.Er; en = Math.hypot(E[0], E[1], E[2]); }
+      if (!(en > 0)) { none(out, X, o, ox); return; }
+      imgG(h, E[0] / en, E[1] / en, E[2] / en, out, X, o, ox);
     };
     const famOf = new Map();
     const fam = (k, b, on, i) => {
@@ -790,38 +841,172 @@ export function makeOutline(Kc, dof, opts = {}) {
       if (!f) { f = mk('R', i); f.k = k; f.b = b; f.on = on; famOf.set(key, f); fams.push(f); }
       return f;
     };
-    const tmp = new Float64Array(nC);
+    // 一个格子的 nQ 个角点 (vals: 每点 NO 个数, X: 每点 6 个数): 某块面的 g 在角点间变号 → seed(t);
+    //   不变号, 但 |g| 的最小值不到角点像的三维跨度的两倍, 且整个格子的像不是明摆着在区域外面 → 区域可能从格子中间穿过 (区域比格子的像还细),
+    //   返回要细分的块 (第 t 位). g 与 f 都是 1-Lipschitz 的 (region.js), 格子的像在三维里离角点不超过跨度 (取两倍留余地: 像会鼓出去)
+    //   截断球外面的也不细分 (离灯的距离同样是 1-Lipschitz 的; 无界的晕面在远处格子的像很大, 不排除就白算);
+    //   像比 "最近的角点离眼 + 截断半径" 大好几倍的格子跨在天球映射的极点上 (一个角点在几百万倍灯距外), 也不细分
+    //   只有角点全在区域外面时才可能整段漏掉 (区域从角点之间溜过去): 有角点在里面, 区域凸, 某块面就在角点间变号, 第一遍已经找到
+    //   (面区域: 把面围住的一侧当作 "里面", 角点全在另一侧或边界块外面才细分)
+    const spread = new Float64Array(2), far = new Float64Array(2), near = new Float64Array(2), allOut = [false, false];
+    //   near = 离两个奇点 (眼睛、灯) 较近的那个的距离: 天球映射在这两点各收成一个锥尖 (所有的像都收向眼睛 / 灯),
+    //   区域的面过这两点附近时 (灯为顶点的光锥正是这样), 那里的格子怎么细分也排除不掉
+    //   像比灯距还大的格子也不细分: 那是天球映射拉得很开的地方 (远处 / 极点旁), 细分三层像也还有好几米, 白费
+    const SPREAD_MAX = 1;
+    const mnT = new Float64Array(nC), fT = new Float64Array(nC);
+    // 角点 = V / X 里的第 ix[0..nQ) 个点 (V 每点 NO 个数, X 每点 6 个)
+    const exam = (V, X, ix, nQ, seedAt, h, u, v) => {
+      for (let b = 0; b < 2; b++) {
+        let out = true;
+        for (let p = 0; p < nQ && out; p++) {
+          const P = ix[p];
+          if (X[6 * P + 3 * b] !== X[6 * P + 3 * b]) continue;
+          const fo = V[P * NO + nC + b];
+          if (kF ? !(V[P * NO + b * nK] > 0 || fo > 0) : !(fo > 0)) out = false;
+        }
+        allOut[b] = out;
+      }
+      let need = 0, cand = 0, fail = 0;
+      for (let t = 0; t < nC; t++) {
+        const b = (t / nK) | 0;
+        let pos = 0, neg = 0, mn = Infinity, fMin = Infinity;
+        for (let q = 0; q < nQ; q++) {
+          const P = ix[q] * NO, g = V[P + t];
+          if (g > 0) pos++; else if (g <= 0) neg++; else continue;
+          const ag = Math.abs(g); if (ag < mn) mn = ag;
+          const f = V[P + nC + b]; if (f < fMin) fMin = f;
+        }
+        if (pos && neg) { if (!seedAt(t, h, u, v)) { fail |= 1 << t; fT[t] = fMin; } }  // 变号了但牛顿没找到 (格子的像太大, 种子离线太远): 细分了再试
+        else if (pos + neg > 1 && allOut[b]) { cand |= 1 << t; mnT[t] = mn; fT[t] = fMin; }
+      }
+      if (!(cand | fail)) return need;
+      cand |= fail;
+      // 跨度用角点像的外接长方体的对角线 (不小于两两距离的最大值, 不用算 28 对距离)
+      far[0] = far[1] = near[0] = near[1] = NaN;
+      const bMask = (cand & ((1 << nK) - 1) ? 1 : 0) | (cand >> nK ? 2 : 0);   // 变号而没找到的也一样: 格子的像明摆着在区域外 / 截断球外就不细分
+      for (let b = 0; b < 2; b++) {
+        if (!(bMask & (1 << b))) continue;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+        for (let p = 0; p < nQ; p++) {
+          const o = 6 * ix[p] + 3 * b, x = X[o];
+          if (x !== x) continue;
+          const y = X[o + 1], z = X[o + 2];
+          if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+        }
+        spread[b] = x1 >= x0 ? Math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2) : 0; far[b] = NaN;
+      }
+      for (let t = 0; t < nC; t++) if (cand & (1 << t)) {
+        const b = (t / nK) | 0, sp = 2 * spread[b];
+        if (!(fail & (1 << t)) && !(mnT[t] <= sp) || fT[t] > sp) continue;
+        if (far[b] !== far[b]) {                  // 离灯 / 离眼最近的角点 (要用到才算)
+          let tq = Infinity, ne = Infinity;
+          for (let p = 0; p < nQ; p++) {
+            const o = 6 * ix[p] + 3 * b, x = X[o];
+            if (x !== x) continue;
+            const dl = Math.hypot(x - Lx, X[o + 1], X[o + 2] - Lz); if (dl - tM < tq) tq = dl - tM;
+            const de = Math.min(dl, Math.hypot(x, X[o + 1], X[o + 2])); if (de < ne) ne = de;
+          }
+          far[b] = tq; near[b] = ne;
+        }
+        if (!(far[b] > sp) && !(spread[b] > 4 * (near[b] + tM)) && !(spread[b] > SPREAD_MAX)) need |= 1 << t;
+      }
+      return need;
+    };
+    // 要细分的格子按 "离奇点的距离 / 像的大小" 由大到小排: 离眼睛、灯都远的先细分; 挨着奇点的 (区域的面过眼睛或灯附近时,
+    //   那里的格子一个也排除不掉) 排在最后. 细分走光路的次数有上限 (每换一次灯), 用完就不再细分
+    const prio = () => { let m = -1; for (let b = 0; b < 2; b++) if (near[b] === near[b] && far[b] === far[b]) { const r = near[b] / (spread[b] + 1e-12); if (r > m) m = r; } return m; };
+    //   像挨着奇点的格子 (离眼睛或灯最近的角点比格子的像还近一半) 只细分一层: 那里的线多半从别的格子追进奇点, 细分三层又最费
+    const depthOf = () => { for (let b = 0; b < 2; b++) if (near[b] === near[b] && far[b] === far[b] && near[b] >= 0.5 * spread[b]) return SUBD; return 1; };
+    const REF_EV = 4e5;
+    let refEnd = Infinity;
+    const runLater = (L, stride, go) => {
+      const ord = []; for (let k = 0; k < L.length; k += stride) ord.push(k);
+      ord.sort((x, y) => L[y + stride - 1] - L[x + stride - 1]);
+      refEnd = nEv + REF_EV;
+      for (let j = 0; j < ord.length; j++) { if (nEv > refEnd) { refCut = true; break; } go(ord[j]); }
+      refEnd = Infinity;
+    };
+    // 细分: 格子 [h0, h0+dh] × [u0, u0+du] (× [w0, w0+dv]) 每层对半切, 直接走光路, 至多 SUBD 层 (格子边长到原来的 1/8)
+    const SUBD = 3, dim3 = NV > 1, nQ = dim3 ? 8 : 4, nL = dim3 ? 27 : 9;
+    const latV = [], latX = [], cV = [];
+    //   二自由度: 切线在 J = 0 (或 m_i = 0) 这张面上, 子格里这个量不变号就不看 (面不从子格里过, 那里的 g 变号与切线无关);
+    //   onV = 在当前光路状态上算这个量的函数 (一自由度: null)
+    const latO = [];
+    const refine = (h0, u0, w0, dh, du, dv, depth, seedAt, onV, dMax = SUBD) => {
+      if (nEv > evMax) { timedOut = true; return; }
+      if (nEv > refEnd) return;
+      const L = latV[depth] || (latV[depth] = new Float64Array(27 * NO)), LX = latX[depth] || (latX[depth] = new Float64Array(27 * 6));
+      const LO = latO[depth] || (latO[depth] = new Float64Array(27));
+      const ixs = cV[depth] || (cV[depth] = new Int32Array(8));
+      const nv = dim3 ? 3 : 1;
+      for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) for (let c = 0; c < nv; c++) {
+        const p = (a * 3 + b) * nv + c;
+        gDirect(h0 + a * dh / 2, u0 + b * du / 2, dim3 ? w0 + c * dv / 2 : v0, L, LX, p * NO, p * 6);
+        if (onV) LO[p] = onV();
+      }
+      for (let a0 = 0; a0 < 2; a0++) for (let b0 = 0; b0 < 2; b0++) for (let c0 = 0; c0 < (dim3 ? 2 : 1); c0++) {
+        for (let q = 0; q < nQ; q++) ixs[q] = ((a0 + (q & 1)) * 3 + b0 + ((q >> 1) & 1)) * nv + (dim3 ? c0 + ((q >> 2) & 1) : 0);
+        if (onV) { let ps = 0, ng = 0; for (let q = 0; q < nQ; q++) { const o = LO[ixs[q]]; if (o > 0) ps++; else if (o <= 0) ng++; } if (!(ps && ng)) continue; }
+        const hc = h0 + (a0 + 0.5) * dh / 2, uc = u0 + (b0 + 0.5) * du / 2, vc = dim3 ? w0 + (c0 + 0.5) * dv / 2 : v0;
+        const need = exam(L, LX, ixs, nQ, seedAt, hc, uc, vc);
+        if (need && depth + 1 < dMax) refine(h0 + a0 * dh / 2, u0 + b0 * du / 2, w0 + c0 * dv / 2, dh / 2, du / 2, dv / 2, depth + 1, seedAt, onV, dMax);
+      }
+    };
+    // 第一遍追出来的线经过的格子 (各方向扩一格): 第二遍这一族在这些格子里不再细分 (要细分的多半就是这条线旁边的格子)
+    const occ = new Map();
+    const occOf = f => {
+      let o = occ.get(f);
+      if (!o) { o = new Set(); o.n = 0; occ.set(f, o); }
+      for (; o.n < f.lines.length; o.n++) for (let ln = f.lines[o.n], j = 0; j < ln.X.length; j += 3) {      // 第二遍新追出来的线也算进去
+        const a = Math.floor((ln.X[j] - hN(0)) / dH), b = Math.floor(mod2(ln.X[j + 1]) / cellU) % NU, c = NV > 1 ? Math.floor(mod2(ln.X[j + 2]) / cellV) % NV : 0;
+        for (let da = -1; da <= 1; da++) { const aa = a + da; if (aa < 0 || aa >= NHg) continue;
+          for (let db = -1; db <= 1; db++) for (let dc = NV > 1 ? -1 : 0; dc <= (NV > 1 ? 1 : 0); dc++) o.add((aa * NU + (b + db + NU) % NU) * NV + (c + dc + NV) % NV); }
+      }
+      return o;
+    };
+    // 要细分的块里去掉这一族的线已经从旁边经过的
+    const stillNeed = (mask, cell, famKey) => {
+      for (let t = 0; t < nC; t++) if (mask & (1 << t)) { const f = famOf.get(famKey(t)); if (f && f.lines.length && occOf(f).has(cell)) mask &= ~(1 << t); }
+      return mask;
+    };
+    const vals = new Float64Array(8 * NO), Xs = new Float64Array(8 * 6), todo = [], ID8 = Int32Array.of(0, 1, 2, 3, 4, 5, 6, 7);
     if (dof === 1) {
       if (!want.R1) return;
-      const nG = NHg * NU, G = new Float32Array(nC * nG);
+      const nG = NHg * NU;
+      if (!regBuf || regBuf.G.length !== NO * nG) regBuf = { G: new Float64Array(NO * nG), GX: new Float64Array(6 * nG) };   // 换灯时重用
+      const { G, GX } = regBuf, ix4 = new Int32Array(4);
       for (let a = 0; a < NHg; a++) for (let b = 0; b < NU; b++) {
         const i = a * NU + b;
-        if (!gNear[i]) { G.fill(NaN, nC * i, nC * i + nC); continue; }
-        gAt(i, a, tmp); G.set(tmp, nC * i);
+        if (!gNear[i]) { G.fill(NaN, NO * i, NO * i + NO); GX.fill(NaN, 6 * i, 6 * i + 6); continue; }
+        gAt(i, a, G, GX, NO * i, 6 * i);
       }
+      const seedAt = (t, h, u) => tryAt(fam(ks[t % nK], (t / nK) | 0, 'v'), h, u, v0, dH, cellU, 1);
       for (let a = 0; a + 1 < NHg; a++) for (let b = 0; b < NU; b++) {
-        const b1 = (b + 1) % NU, c0 = nC * (a * NU + b), c1 = nC * (a * NU + b1), c2 = nC * ((a + 1) * NU + b), c3 = nC * ((a + 1) * NU + b1);
-        for (let t = 0; t < nC; t++) {
-          let pos = 0, neg = 0;
-          for (const c of [c0, c1, c2, c3]) { const g = G[c + t]; if (g > 0) pos++; else if (g <= 0) neg++; }
-          if (pos && neg) tryAt(fam(ks[t % nK], (t / nK) | 0, 'v'), hN(a) + dH / 2, cellU * (b + 0.5), v0, dH, cellU, 1);
-        }
+        const b1 = (b + 1) % NU;
+        ix4[0] = a * NU + b; ix4[1] = a * NU + b1; ix4[2] = (a + 1) * NU + b; ix4[3] = (a + 1) * NU + b1;
+        const need = exam(G, GX, ix4, 4, seedAt, hN(a) + dH / 2, cellU * (b + 0.5), v0);
+        if (need) todo.push(a, b, need, depthOf(), prio());
       }
+      // 第二遍: 角点上看不出来的细区域 (先让变号的格子把线追完, 再细分其余的)
+      const key1 = t => ks[t % nK] + '|' + ((t / nK) | 0) + '|v|';
+      runLater(todo, 5, k => { if (stillNeed(todo[k + 2], todo[k] * NU + todo[k + 1], key1)) refine(hN(todo[k]), cellU * todo[k + 1], v0, dH, cellU, 0, 0, seedAt, null, todo[k + 3]); });
       return;
     }
-    const vals = new Float64Array(8 * nC);
     const seedCells = (list, on, i) => {
+      const onV = on === 'J' ? () => { quant(false); return Q.J; } : () => R.m[i];
+      const seedAt = (t, h, u, v) => tryAt(fam(ks[t % nK], (t / nK) | 0, on, i), h, u, v, dH, cellU, cellV);
+      const later = [];
       for (const cell of list) {
         const a = Math.floor(cell / (NU * NV)), b = Math.floor(cell / NV) % NU, c = cell % NV;
         if (a + 1 >= NHg) continue;
         const b1 = (b + 1) % NU, c1 = (c + 1) % NV;
-        for (let q = 0; q < 8; q++) { const ia = a + (q & 1); gAt((ia * NU + (q & 2 ? b1 : b)) * NV + (q & 4 ? c1 : c), ia, tmp); vals.set(tmp, q * nC); }
-        for (let t = 0; t < nC; t++) {
-          let pos = 0, neg = 0;
-          for (let q = 0; q < 8; q++) { const g = vals[q * nC + t]; if (g > 0) pos++; else if (g <= 0) neg++; }
-          if (pos && neg) tryAt(fam(ks[t % nK], (t / nK) | 0, on, i), hN(a) + dH / 2, cellU * (b + 0.5), cellV * (c + 0.5), dH, cellU, cellV);
-        }
+        for (let q = 0; q < 8; q++) { const ia = a + (q & 1); gAt((ia * NU + (q & 2 ? b1 : b)) * NV + (q & 4 ? c1 : c), ia, vals, Xs, q * NO, q * 6); }
+        const need = exam(vals, Xs, ID8, 8, seedAt, hN(a) + dH / 2, cellU * (b + 0.5), cellV * (c + 0.5));
+        if (need) later.push(a, b, c, need, depthOf(), prio());
       }
+      const key2 = t => ks[t % nK] + '|' + ((t / nK) | 0) + '|' + on + '|' + (i ?? '');
+      occ.clear();
+      runLater(later, 6, k => { if (stillNeed(later[k + 3], (later[k] * NU + later[k + 1]) * NV + later[k + 2], key2)) refine(hN(later[k]), cellU * later[k + 1], cellV * later[k + 2], dH, cellU, cellV, 0, seedAt, onV, later[k + 4]); });
     };
     if (want.RJ) seedCells(cellsJ, 'J');
     for (let i = 0; i < nF; i++) if (want.RC(i)) seedCells(cellsM[i], 'm', i);
@@ -864,7 +1049,8 @@ export function makeOutline(Kc, dof, opts = {}) {
     fams.length = nBaked;
     if (o.par ?? all) lampParallel();
     if (Number.isFinite(tauMax)) lampTrunc(tauMax, want);
-    lampRegion(want);
+    refCut = false;
+    lampRegion(want, tauMax);
     const keepBaked = fam => {
       if (onSurf) return false;                  // 面区域: 与灯无关的线只在面上留下几个点
       if (dof === 1 || all || fam.kind === 'A') return true;
@@ -901,7 +1087,9 @@ export function makeOutline(Kc, dof, opts = {}) {
       };
       for (const l of fam.lines) {
         const run = [[], []], rho = [[], []];
-        const flush = b => { if (run[b].length >= 6) out.push({ cls: fam.kind[0], i: fam.i, j: fam.j, k: fam.k, b: fam.b, on: fam.on, dir: Float32Array.from(run[b]), rho: Float32Array.from(rho[b]) }); run[b] = []; rho[b] = []; };
+        // 区域切线缩成一点的 (焦散面的捏点: 一段参数的像是同一个点) 不要
+        const pinched = b => { if (!isR) return false; const d = run[b], r = rho[b]; let m = 0; for (let k = 3; k < d.length && m < 1e-6; k += 3) m = Math.max(m, Math.hypot(r[k / 3] * d[k] - r[0] * d[0], r[k / 3] * d[k + 1] - r[0] * d[1], r[k / 3] * d[k + 2] - r[0] * d[2])); return m < 1e-6; };
+        const flush = b => { if (run[b].length >= 6 && !pinched(b)) out.push({ cls: fam.kind[0], i: fam.i, j: fam.j, k: fam.k, b: fam.b, on: fam.on, dir: Float32Array.from(run[b]), rho: Float32Array.from(rho[b]) }); run[b] = []; rho[b] = []; };
         const put = w => { for (let b = 0; b < 2; b++) { const o = WREC * b; if (w[o] > 0) { run[b].push(w[o + 1], w[o + 2], w[o + 3]); rho[b].push(w[o + 5]); } else flush(b); } };
         // 相邻两点: 同一支的两个像在天空里离得远、一个有像一个没有、或一个在值域下面一个在上面 → 在线上取中点 (牛顿投回) 再分
         const rec = (xa, wa, xb, wb, depth) => {
@@ -929,5 +1117,5 @@ export function makeOutline(Kc, dof, opts = {}) {
     }
     return out;
   }
-  return { bake, lamp, fams, get nBaked() { return nBaked; }, get timedOut() { return timedOut; }, get degenerate() { return degenerate; }, get nEv() { return nEv; }, _dbg: { solve, S, evalF, tryAt, quant, Q } };
+  return { bake, lamp, fams, get nBaked() { return nBaked; }, get timedOut() { return timedOut; }, get refCut() { return refCut; }, get degenerate() { return degenerate; }, get nEv() { return nEv; }, _dbg: { solve, S, evalF, tryAt, quant, Q } };
 }
